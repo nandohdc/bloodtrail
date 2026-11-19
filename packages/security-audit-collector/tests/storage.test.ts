@@ -685,3 +685,28 @@ test("R4 — a declaration does not change how policy_governed is declined", asy
   assert.equal(port.puts.length, 0, "the port is never called");
   assert.equal(ingress.metrics().rejectedRetentionDeclined, 1);
 });
+
+test("T6 — a stream body is persisted and read back byte-identically to the text it carried", async () => {
+  const storage = memoryStorage();
+  const ingress = persistingIngress(storage);
+  const text = body({ event: { ...(event().event as Record<string, unknown>), outcome_reason: { message: "café 💥" } } });
+  const bytes = new TextEncoder().encode(text);
+  const stream: AsyncIterable<Uint8Array> = {
+    async *[Symbol.asyncIterator]() {
+      for (let offset = 0; offset < bytes.byteLength; offset += 5) yield bytes.subarray(offset, offset + 5);
+    },
+  };
+  assert.deepEqual(await ingress.submit({ credentials: { credential: TOKEN }, body: stream }), {
+    kind: "persisted",
+    eventId: EVENT_ID,
+    senderIdentity: SENDER,
+  });
+  const stored = await storage.get(TENANT_ALPHA, EVENT_ID);
+  assert.equal(stored.kind, "found");
+  if (stored.kind !== "found") return;
+  assert.equal(stored.record.body, text);
+
+  // A text redelivery of the same bytes is the same occurrence: a duplicate, not a conflict.
+  assert.equal((await submit(ingress, text)).kind, "duplicate");
+  storage.close();
+});

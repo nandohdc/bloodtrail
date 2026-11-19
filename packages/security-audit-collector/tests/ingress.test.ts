@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { runInNewContext } from "node:vm";
 
 import {
   CollectorIngress,
@@ -9,6 +10,7 @@ import {
   type IngressResult,
   type Submission,
 } from "../dist/index.js";
+import { EVENT_MAX_BYTES } from "../dist/bounds.js";
 
 // The nine arms (E1–E8 + N0) from the committed #107 plan. Every arm goes
 // through the public submit() surface; E2's ordering assertion instruments
@@ -166,12 +168,7 @@ test("E5 — a body over the derived event_max_bytes bound is rejected before pa
 
 test("E5b — a body exactly at the derived bound passes the size stage", async () => {
   const { ingress } = ingressWithCountingParse();
-  const padding = 65_536 - new TextEncoder().encode(validBody()).byteLength;
-  assert.ok(padding > 0, "fixture must be smaller than the contract bound");
-  const padded = validBody().replace(
-    "security_standard",
-    `security_standard${"x".repeat(padding)}`,
-  );
+  const padded = paddedBody(EVENT_MAX_BYTES);
   const result = await ingress.submit(authenticated(padded));
   // The padded fixture is structurally invalid (string max), so this asserts
   // the size stage passed and the schema stage rejected it — the size stage
@@ -443,4 +440,195 @@ test("A1 — without storage, submit() returns a promise that resolves to the ad
     eventId: VALID_EVENT.event.id,
     senderIdentity: `synthetic:${FIXTURE_TOKEN}`,
   });
+});
+
+// Stream bodies (#978; add-collector-live-poc-deployment task 2.1, the stream items). A byte stream that
+// records how far the ingress read it: whether it was opened, how many chunks were pulled, and whether the
+// ingress released it early. Once its chunks run out it repeats `endless` forever, if given.
+function instrumentedStream(
+  chunks: ReadonlyArray<Uint8Array>,
+  endless?: Uint8Array,
+): { readonly body: AsyncIterable<Uint8Array>; opened(): boolean; pulled(): number; released(): boolean } {
+  let opened = false;
+  let pulled = 0;
+  let released = false;
+  const body: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]() {
+      opened = true;
+      let index = 0;
+      return {
+        next(): Promise<IteratorResult<Uint8Array>> {
+          pulled += 1;
+          const chunk = index < chunks.length ? chunks[index++] : endless;
+          return Promise.resolve(chunk === undefined ? { done: true, value: undefined } : { done: false, value: chunk });
+        },
+        return(): Promise<IteratorResult<Uint8Array>> {
+          released = true;
+          return Promise.resolve({ done: true, value: undefined });
+        },
+      };
+    },
+  };
+  return { body, opened: () => opened, pulled: () => pulled, released: () => released };
+}
+
+function utf8(text: string): Uint8Array {
+  return new TextEncoder().encode(text);
+}
+
+test("T1 — a stream body is opened only after authentication succeeds", async () => {
+  const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+  const unauthenticated = [
+    { credentials: undefined, code: "COLLECTOR_AUTH_MISSING" },
+    { credentials: { credential: "wrong-token" }, code: "COLLECTOR_AUTH_REJECTED" },
+  ];
+  for (const { credentials, code } of unauthenticated) {
+    const stream = instrumentedStream([utf8(validBody())]);
+    const result = await ingress.submit({ credentials, body: stream.body });
+    assert.equal(result.kind, "rejected");
+    assert.equal((result as Extract<IngressResult, { kind: "rejected" }>).diagnostic.code, code);
+    assert.equal(stream.opened(), false, "an unauthenticated stream must never be opened");
+  }
+
+  // Null control: an authenticated stream is read and admitted.
+  const stream = instrumentedStream([utf8(validBody())]);
+  expectAdmission(await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: stream.body }));
+  assert.equal(stream.opened(), true);
+});
+
+// A body of exactly `bytes` UTF-8 bytes: the valid fixture padded inside its retention class, which makes it
+// structurally invalid, so it passes the size stage and is rejected at the schema stage.
+function paddedBody(bytes: number): string {
+  const padding = bytes - utf8(validBody()).byteLength;
+  assert.ok(padding > 0, "fixture must be smaller than the requested size");
+  return validBody().replace("security_standard", `security_standard${"x".repeat(padding)}`);
+}
+
+test("T2 — an oversized stream is read only until it crosses the size limit, then released without draining", async () => {
+  const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+  const chunkBytes = 16_384;
+  const endless = instrumentedStream([], new Uint8Array(chunkBytes).fill(0x20));
+  assert.deepEqual(await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: endless.body }), {
+    kind: "rejected",
+    diagnostic: { code: DIAGNOSTIC_CODES.SIZE_EXCEEDED, category: "size", path: "/" },
+  });
+  assert.equal(endless.pulled(), Math.floor(EVENT_MAX_BYTES / chunkBytes) + 1, "the crossing chunk is the last one read");
+  assert.equal(endless.released(), true, "the stream is released, never drained");
+  assert.equal(ingress.metrics().rejectedSize, 1);
+
+  // Null control: a stream of exactly the limit is read whole, passes the size stage and is not released early.
+  const exact = instrumentedStream([utf8(paddedBody(EVENT_MAX_BYTES))]);
+  const result = await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: exact.body });
+  assert.equal(result.kind, "rejected");
+  assert.equal((result as Extract<IngressResult, { kind: "rejected" }>).diagnostic.category, "validation");
+  assert.equal(exact.released(), false);
+});
+
+// Splits bytes into chunks of `size`, so multi-byte characters straddle chunk boundaries.
+function chunked(bytes: Uint8Array, size: number): Uint8Array[] {
+  const chunks: Uint8Array[] = [];
+  for (let offset = 0; offset < bytes.byteLength; offset += size) {
+    chunks.push(bytes.subarray(offset, offset + size));
+  }
+  return chunks;
+}
+
+test("T3 — a text body and a stream of the same bytes give the same outcome", async () => {
+  const multibyte = JSON.stringify({
+    ...VALID_EVENT,
+    event: { ...VALID_EVENT.event, outcome_reason: { message: "café — naïve 💥 ünïcödé" } },
+  });
+  const cases: ReadonlyArray<readonly [string, string]> = [
+    ["valid event", validBody()],
+    ["multi-byte characters", multibyte],
+    ["malformed JSON", "{not json"],
+    ["schema-invalid event", bodyWithEvent({ id: "bad" })],
+    ["unsupported version", JSON.stringify({ ...VALID_EVENT, schema: { name: "security-audit-event", version: "9.9.9" } })],
+    ["exactly the size limit", paddedBody(EVENT_MAX_BYTES)],
+    ["one byte past the size limit", paddedBody(EVENT_MAX_BYTES + 1)],
+    ["leading byte-order mark", `﻿${validBody()}`],
+    ["empty body", ""],
+  ];
+  for (const [label, text] of cases) {
+    for (const chunkBytes of [1, 7, 65_537]) {
+      if (chunkBytes === 1 && text.length > 4_096) continue;
+      const textIngress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+      const streamIngress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+      const fromText = await textIngress.submit(authenticated(text));
+      const stream = instrumentedStream(chunked(utf8(text), chunkBytes));
+      const fromStream = await streamIngress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: stream.body });
+      assert.deepEqual(fromStream, fromText, `${label}, ${chunkBytes}-byte chunks`);
+      assert.deepEqual(streamIngress.metrics(), textIngress.metrics(), `${label} metrics, ${chunkBytes}-byte chunks`);
+    }
+  }
+});
+
+test("T4 — a stream that is not UTF-8 bytes is a malformed body, rejected at the parse stage", async () => {
+  const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+  const malformedBodies: ReadonlyArray<readonly [string, unknown]> = [
+    ["invalid UTF-8", instrumentedStream([utf8('{"a":"'), new Uint8Array([0xff, 0xfe]), utf8('"}')]).body],
+    ["a chunk that is not bytes", instrumentedStream([utf8("{"), "}" as unknown as Uint8Array]).body],
+    ["neither text nor a stream", { not: "a stream" }],
+  ];
+  for (const [label, body] of malformedBodies) {
+    const result = await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: body as Submission["body"] });
+    assert.deepEqual(
+      result,
+      { kind: "rejected", diagnostic: { code: DIAGNOSTIC_CODES.PARSE_INVALID, category: "parse", path: "/" } },
+      label,
+    );
+  }
+  assert.equal(ingress.metrics().rejectedParse, malformedBodies.length);
+
+  // Positive control: well-formed multi-byte UTF-8 in a stream is admitted, so the rejections above come from
+  // the bytes, not from streams being unreadable.
+  const wellFormed = JSON.stringify({ ...VALID_EVENT, event: { ...VALID_EVENT.event, outcome_reason: { message: "naïve 💥" } } });
+  const stream = instrumentedStream(chunked(utf8(wellFormed), 3));
+  expectAdmission(await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: stream.body }));
+});
+
+test("T5 — a stream that fails mid-read rejects the submission with its own error and counts nothing", async () => {
+  const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+  const aborted = new Error("client aborted the request");
+  const failing: AsyncIterable<Uint8Array> = {
+    async *[Symbol.asyncIterator]() {
+      yield utf8("{");
+      throw aborted;
+    },
+  };
+  await assert.rejects(ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: failing }), aborted);
+  const counters = ingress.metrics();
+  for (const [key, count] of Object.entries(counters)) {
+    assert.equal(count, 0, `${key} must not count a submission that never fully arrived`);
+  }
+});
+
+test("T7 — a stream that fails to close still gets the outcome already decided", async () => {
+  const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+  const filler = new Uint8Array(16_384).fill(0x20);
+  const unclosable: AsyncIterable<Uint8Array> = {
+    [Symbol.asyncIterator]() {
+      return {
+        next: () => Promise.resolve({ done: false, value: filler }),
+        return: () => Promise.reject(new Error("the stream failed to close")),
+      };
+    },
+  };
+  assert.deepEqual(await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: unclosable }), {
+    kind: "rejected",
+    diagnostic: { code: DIAGNOSTIC_CODES.SIZE_EXCEEDED, category: "size", path: "/" },
+  });
+  assert.equal(ingress.metrics().rejectedSize, 1);
+});
+
+test("T8 — byte chunks from another realm, and Node Buffers, are read as bytes", async () => {
+  const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+  const bytes = utf8(validBody());
+  const foreign = runInNewContext("new Uint8Array(length)", { length: bytes.byteLength }) as Uint8Array;
+  foreign.set(bytes);
+  assert.equal(foreign instanceof Uint8Array, false, "the control chunk really comes from another realm");
+  expectAdmission(await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: instrumentedStream([foreign]).body }));
+
+  const fromBuffers = instrumentedStream([Buffer.from(bodyWithEvent({ id: "00000000-0000-4000-8000-000000000002" }))]);
+  expectAdmission(await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: fromBuffers.body }));
 });

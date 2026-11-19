@@ -36,9 +36,16 @@ import {
 } from "./storage.js";
 import { isSupportedVersion, schemaVersionOf } from "./version.js";
 
+// A body is either the submission's text or its bytes as a stream (#978). A
+// stream is opened only after authentication and read only up to the
+// contract's event size limit, so a network server can hand over a request
+// stream without buffering it first. The same bytes give the same outcome
+// either way.
+export type SubmissionBody = string | AsyncIterable<Uint8Array>;
+
 export interface Submission {
   readonly credentials?: unknown;
-  readonly body: string;
+  readonly body: SubmissionBody;
 }
 
 export interface Admission {
@@ -94,6 +101,9 @@ export interface IngressOptions {
 
 type Authentication =
   | { readonly kind: "verified"; readonly identity: string }
+  | { readonly kind: "rejected"; readonly diagnostic: IngressDiagnostic };
+type ReceivedBody =
+  | { readonly kind: "received"; readonly text: string }
   | { readonly kind: "rejected"; readonly diagnostic: IngressDiagnostic };
 type ParsedBody =
   | { readonly kind: "parsed"; readonly value: unknown }
@@ -151,12 +161,16 @@ export class CollectorIngress {
       return reject(authentication.diagnostic, this.#metrics);
     }
 
-    const oversized = size(submission.body);
-    if (oversized !== null) {
-      return reject(oversized, this.#metrics);
+    // A text body is received without awaiting, so its stage order, and the
+    // order of re-entrant submissions, is exactly that of the synchronous
+    // ingress. Only a stream is awaited.
+    const body = submission.body;
+    const received = typeof body === "string" ? receiveText(body) : await receiveStream(body);
+    if (received.kind === "rejected") {
+      return reject(received.diagnostic, this.#metrics);
     }
 
-    const parsed = parseBody(this.#parse, submission.body);
+    const parsed = parseBody(this.#parse, received.text);
     if (parsed.kind === "rejected") {
       return reject(parsed.diagnostic, this.#metrics);
     }
@@ -180,7 +194,7 @@ export class CollectorIngress {
     // durable, idempotent on the record's scope and identity, and conflict-
     // detecting, so the in-memory ledger would add only its capacity cap (#478).
     if (this.#storage !== null) {
-      return this.#persist(this.#storage, parsed.value, identity, submission.body);
+      return this.#persist(this.#storage, parsed.value, identity, received.text);
     }
 
     const deduplicated = this.#deduplicate(identity);
@@ -283,22 +297,101 @@ function authenticate(authenticator: Authenticator, credentials: unknown): Authe
   };
 }
 
-function size(body: string): IngressDiagnostic | null {
-  const bytes = new TextEncoder().encode(body).byteLength;
-  if (bytes > EVENT_MAX_BYTES) {
-    return { code: DIAGNOSTIC_CODES.SIZE_EXCEEDED, category: "size", path: "/" };
+// Fresh objects, like every other rejection's diagnostic.
+function sizeExceeded(): IngressDiagnostic {
+  return { code: DIAGNOSTIC_CODES.SIZE_EXCEEDED, category: "size", path: "/" };
+}
+
+function parseInvalid(): IngressDiagnostic {
+  return { code: DIAGNOSTIC_CODES.PARSE_INVALID, category: "parse", path: "/" };
+}
+
+// Fatal on any byte sequence that is not UTF-8, and keeping a leading
+// byte-order mark as text does. Without the `stream` option every `decode` is
+// independent, so one decoder serves every submission.
+const UTF8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function receiveText(body: string): ReceivedBody {
+  if (new TextEncoder().encode(body).byteLength > EVENT_MAX_BYTES) {
+    return { kind: "rejected", diagnostic: sizeExceeded() };
   }
-  return null;
+  return { kind: "received", text: body };
+}
+
+// Reads a stream body only up to the size limit, then decodes it as UTF-8.
+// Anything that is not a byte stream, a chunk that is not bytes, or bytes that
+// are not UTF-8 is a malformed body, rejected at the parse stage. A leading
+// byte-order mark is kept, as it is in a text body, so both forms of the same
+// bytes reach the parser identically. A stream that fails while being read
+// rejects the submission with its own error: no whole body arrived, so there
+// is no ingress outcome to report, and the caller owns the transport failure.
+// The ingress sets no read deadline; the caller bounds how long a stream may
+// take, as an HTTP server's request timeout does.
+async function receiveStream(body: unknown): Promise<ReceivedBody> {
+  if (!isByteStream(body)) return { kind: "rejected", diagnostic: parseInvalid() };
+  const read = await readBounded(body[Symbol.asyncIterator]());
+  if (read.kind === "rejected") return read;
+  try {
+    return { kind: "received", text: UTF8.decode(read.bytes) };
+  } catch {
+    return { kind: "rejected", diagnostic: parseInvalid() };
+  }
+}
+
+function isByteStream(value: unknown): value is AsyncIterable<unknown> {
+  return typeof value === "object" && value !== null && Symbol.asyncIterator in value;
+}
+
+// A chunk must be a Uint8Array. The type tag, unlike `instanceof`, also accepts
+// one from another realm, and Node's Buffer, while rejecting text and every
+// other view.
+function isByteChunk(value: unknown): value is Uint8Array {
+  return ArrayBuffer.isView(value) && Object.prototype.toString.call(value) === "[object Uint8Array]";
+}
+
+// Stops at the first chunk that crosses the limit, or that is not bytes, and
+// releases the stream without draining it, so an oversized body is never
+// buffered past the limit.
+async function readBounded(
+  iterator: AsyncIterator<unknown>,
+): Promise<{ readonly kind: "read"; readonly bytes: Uint8Array } | Extract<ReceivedBody, { kind: "rejected" }>> {
+  const chunks: Uint8Array[] = [];
+  let length = 0;
+  for (let step = await iterator.next(); step.done !== true; step = await iterator.next()) {
+    const chunk: unknown = step.value;
+    if (!isByteChunk(chunk)) return releaseEarly(iterator, parseInvalid());
+    length += chunk.byteLength;
+    if (length > EVENT_MAX_BYTES) return releaseEarly(iterator, sizeExceeded());
+    chunks.push(chunk);
+  }
+  const bytes = new Uint8Array(length);
+  let offset = 0;
+  for (const chunk of chunks) {
+    bytes.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return { kind: "read", bytes };
+}
+
+// The outcome is decided before the stream is released, so a stream that fails
+// to close does not change it.
+async function releaseEarly(
+  iterator: AsyncIterator<unknown>,
+  diagnostic: IngressDiagnostic,
+): Promise<Extract<ReceivedBody, { kind: "rejected" }>> {
+  try {
+    await iterator.return?.();
+  } catch {
+    // Already decided: see above.
+  }
+  return { kind: "rejected", diagnostic };
 }
 
 function parseBody(parse: ParseFunction, body: string): ParsedBody {
   try {
     return { kind: "parsed", value: parse(body) };
   } catch {
-    return {
-      kind: "rejected",
-      diagnostic: { code: DIAGNOSTIC_CODES.PARSE_INVALID, category: "parse", path: "/" },
-    };
+    return { kind: "rejected", diagnostic: parseInvalid() };
   }
 }
 
