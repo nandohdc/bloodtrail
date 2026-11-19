@@ -69,8 +69,8 @@ all: the storage port's durable identity decision replaces it, so its
 ## Storage
 
 Storage implements the ratified `collector-storage-semantics` capability (#114)
-through a three-operation port, `put` / `get` / `deleteExpired`, each returning a
-closed result union and never throwing across the port. `SqliteStorage` is the
+through a three-operation asynchronous port, `put` / `get` / `deleteExpired`, each
+resolving to a closed result union and never rejecting across the port. `SqliteStorage` is the
 single selected backend.
 
 | Port result | Collector outcome |
@@ -183,7 +183,8 @@ const ingress = new CollectorIngress({
   authenticator: new SyntheticFixtureAuthenticator(["fixture-token-a"]),
 });
 
-const result = ingress.submit({
+// submit() always returns a promise, with or without storage.
+const result = await ingress.submit({
   credentials: { credential: "fixture-token-a" },
   body: JSON.stringify(canonicalEvent),
 });

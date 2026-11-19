@@ -97,21 +97,23 @@ export class SqliteStorage implements StoragePort {
   }
 
   // `node:sqlite` is synchronous, so each port operation runs to completion
-  // and is handed back as an already-resolved promise: the backend's
-  // behaviour, secure_delete included, is unchanged behind the async port.
-  put(scope: StorageScope, record: StoredRecord): Promise<PutResult> {
-    return Promise.resolve(this.#put(scope, record));
+  // before it resolves: the backend's behaviour, secure_delete included, is
+  // unchanged behind the async port. Each check-then-write therefore runs
+  // without interleaving, which is what makes `put` atomic per identity. The
+  // methods are `async` so that any unexpected throw becomes a rejection.
+  async put(scope: StorageScope, record: StoredRecord): Promise<PutResult> {
+    return this.#putNow(scope, record);
   }
 
-  get(scope: StorageScope, eventId: string): Promise<GetResult> {
-    return Promise.resolve(this.#get(scope, eventId));
+  async get(scope: StorageScope, eventId: string): Promise<GetResult> {
+    return this.#getNow(scope, eventId);
   }
 
-  deleteExpired(scope: StorageScope, now: number): Promise<DeleteExpiredResult> {
-    return Promise.resolve(this.#deleteExpiredNow(scope, now));
+  async deleteExpired(scope: StorageScope, now: number): Promise<DeleteExpiredResult> {
+    return this.#deleteExpiredNow(scope, now);
   }
 
-  #put(scope: StorageScope, record: StoredRecord): PutResult {
+  #putNow(scope: StorageScope, record: StoredRecord): PutResult {
     if (!isStorageScope(scope)) return { kind: "failed", reason: "backend" };
     const [kind, tenant] = scopeKey(scope);
     let changes: number | bigint;
@@ -134,7 +136,7 @@ export class SqliteStorage implements StoragePort {
     return this.#resolveExisting(kind, tenant, record);
   }
 
-  #get(scope: StorageScope, eventId: string): GetResult {
+  #getNow(scope: StorageScope, eventId: string): GetResult {
     if (!isStorageScope(scope) || typeof eventId !== "string") return { kind: "absent" };
     const [kind, tenant] = scopeKey(scope);
     let row: StoredRow | undefined;

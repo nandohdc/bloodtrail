@@ -104,29 +104,23 @@ function scriptedPort(result: PutResult | (() => PutResult)): StoragePort & { re
   };
 }
 
-// An asynchronous port whose writes settle only when the test releases them, so a test can observe what
-// the ingress reports while a write is still in flight. Once released, each write decides atomically on
-// its scope and identity, as a real backend's primary key does.
-function deferredPort(): { readonly port: StoragePort; inFlight(): number; releaseAll(): void } {
-  const stored = new Map<string, string>();
+// The real SQLite backend behind a port whose writes settle only when the test releases them, so a test
+// can observe what the ingress reports while a write is still in flight. Each released write is decided
+// by SqliteStorage itself.
+function deferredPort(storage: SqliteStorage = memoryStorage()): {
+  readonly port: StoragePort;
+  inFlight(): number;
+  releaseAll(): void;
+} {
   const waiting: Array<() => void> = [];
   const port: StoragePort = {
     put(scope, record) {
       return new Promise<PutResult>((settle) => {
-        waiting.push(() => {
-          const key = `${JSON.stringify(scope)}|${record.eventId}`;
-          const existing = stored.get(key);
-          if (existing === undefined) {
-            stored.set(key, record.occurrenceKey);
-            settle({ kind: "written" });
-          } else {
-            settle(existing === record.occurrenceKey ? { kind: "duplicate" } : { kind: "failed", reason: "conflict" });
-          }
-        });
+        waiting.push(() => settle(storage.put(scope, record)));
       });
     },
-    get: () => Promise.resolve({ kind: "absent" }),
-    deleteExpired: () => Promise.resolve({ kind: "deleted", count: 0 }),
+    get: (scope, eventId) => storage.get(scope, eventId),
+    deleteExpired: (scope, now) => storage.deleteExpired(scope, now),
   };
   return {
     port,
@@ -585,4 +579,23 @@ test("A4 — two concurrent submissions of one identity give one persisted and o
   });
   assert.equal(ingress.metrics().persisted, 1);
   assert.equal(ingress.metrics().deduplicated, 1);
+});
+
+test("A5 — the SQLite backend answers every port operation with a promise", async () => {
+  const storage = memoryStorage();
+  const record = recordFor(body());
+  const operations: ReadonlyArray<unknown> = [
+    storage.put(TENANT_ALPHA, record),
+    storage.get(TENANT_ALPHA, EVENT_ID),
+    storage.deleteExpired(TENANT_ALPHA, record.expiresAt - 1),
+  ];
+  for (const operation of operations) {
+    assert.ok(operation instanceof Promise, "every port operation must resolve asynchronously");
+  }
+  assert.deepEqual(await Promise.all(operations), [
+    { kind: "written" },
+    { kind: "found", record },
+    { kind: "deleted", count: 0 },
+  ]);
+  storage.close();
 });

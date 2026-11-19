@@ -3,8 +3,10 @@
 //
 // Exactly three operations, each resolving to a member of a closed union and
 // never rejecting across the port. They are asynchronous so that a network
-// backend fits the same port as the embedded one (#976). `put` is idempotent on (scope, event
-// identity). No operation accepts more than one scope, so cross-tenant
+// backend fits the same port as the embedded one (#976). `put` is idempotent
+// on (scope, event identity) and atomic for it: calls may now overlap, so of
+// any concurrent puts of one identity exactly one resolves `written`, and
+// every other resolves `duplicate` or `conflict`, never a backend failure. No operation accepts more than one scope, so cross-tenant
 // retrieval has no expressible form. No operation accepts, returns, or logs
 // key material: encryption at rest is the volume's, under a key owner the
 // collector never sees.
