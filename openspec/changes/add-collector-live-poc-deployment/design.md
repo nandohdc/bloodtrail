@@ -102,6 +102,11 @@ again. The ordering rule would then live in two places, and the library could no
 `COLLECTOR_RETENTION_CLASS_DECLINED` diagnostic before the port is called. The live PoC sets
 `["operational_short"]`, which keeps everything for exactly 30 days.
 
+Validation, a minor choice made under #977: an empty declaration, a value that is not an array, a hole in
+a sparse array, or any class outside the three fails construction with `StorageConfigurationError`, whose
+message names no declared value. A repeated class is accepted and counted once, since it cannot widen or
+shorten what is stored.
+
 *Alternative rejected:* a retention ceiling that shortens every class to 30 days. It breaks the ratified
 "never shorten" rule, and a record would silently claim a class it is not kept for. The owner chose
 declining.
