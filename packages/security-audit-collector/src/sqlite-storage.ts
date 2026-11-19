@@ -96,7 +96,22 @@ export class SqliteStorage implements StoragePort {
     );
   }
 
-  put(scope: StorageScope, record: StoredRecord): PutResult {
+  // `node:sqlite` is synchronous, so each port operation runs to completion
+  // and is handed back as an already-resolved promise: the backend's
+  // behaviour, secure_delete included, is unchanged behind the async port.
+  put(scope: StorageScope, record: StoredRecord): Promise<PutResult> {
+    return Promise.resolve(this.#put(scope, record));
+  }
+
+  get(scope: StorageScope, eventId: string): Promise<GetResult> {
+    return Promise.resolve(this.#get(scope, eventId));
+  }
+
+  deleteExpired(scope: StorageScope, now: number): Promise<DeleteExpiredResult> {
+    return Promise.resolve(this.#deleteExpiredNow(scope, now));
+  }
+
+  #put(scope: StorageScope, record: StoredRecord): PutResult {
     if (!isStorageScope(scope)) return { kind: "failed", reason: "backend" };
     const [kind, tenant] = scopeKey(scope);
     let changes: number | bigint;
@@ -119,7 +134,7 @@ export class SqliteStorage implements StoragePort {
     return this.#resolveExisting(kind, tenant, record);
   }
 
-  get(scope: StorageScope, eventId: string): GetResult {
+  #get(scope: StorageScope, eventId: string): GetResult {
     if (!isStorageScope(scope) || typeof eventId !== "string") return { kind: "absent" };
     const [kind, tenant] = scopeKey(scope);
     let row: StoredRow | undefined;
@@ -147,7 +162,7 @@ export class SqliteStorage implements StoragePort {
     };
   }
 
-  deleteExpired(scope: StorageScope, now: number): DeleteExpiredResult {
+  #deleteExpiredNow(scope: StorageScope, now: number): DeleteExpiredResult {
     if (!isStorageScope(scope) || !Number.isFinite(now)) return { kind: "deleted", count: 0 };
     const [kind, tenant] = scopeKey(scope);
     try {

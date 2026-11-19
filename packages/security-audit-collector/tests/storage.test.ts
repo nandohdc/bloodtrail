@@ -5,6 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import test from "node:test";
+import { setImmediate as nextMacrotask } from "node:timers/promises";
 
 import {
   CollectorIngress,
@@ -23,7 +24,7 @@ import {
 } from "../dist/index.js";
 
 // Storage arms for #115. Each ratified collector-storage-semantics scenario
-// (#114) is exercised through the public submit() surface or the port itself,
+// (#114) is exercised through the public await submit() surface or the port itself,
 // against the selected SQLite backend unless the arm needs a failing port.
 
 const TOKEN = "fixture-token-a";
@@ -71,7 +72,7 @@ function body(overrides: Record<string, unknown> = {}): string {
   return JSON.stringify(event(overrides));
 }
 
-function submit(ingress: CollectorIngress, text: string): IngressResult {
+function submit(ingress: CollectorIngress, text: string): Promise<IngressResult> {
   return ingress.submit({ credentials: { credential: TOKEN }, body: text });
 }
 
@@ -94,10 +95,45 @@ function scriptedPort(result: PutResult | (() => PutResult)): StoragePort & { re
     puts,
     put(_scope, record) {
       puts.push(record);
-      return typeof result === "function" ? result() : result;
+      // A scripted throw stays synchronous; every result resolves like a real port's.
+      const outcome = typeof result === "function" ? result() : result;
+      return Promise.resolve(outcome);
     },
-    get: () => ({ kind: "absent" }),
-    deleteExpired: () => ({ kind: "deleted", count: 0 }),
+    get: () => Promise.resolve({ kind: "absent" }),
+    deleteExpired: () => Promise.resolve({ kind: "deleted", count: 0 }),
+  };
+}
+
+// An asynchronous port whose writes settle only when the test releases them, so a test can observe what
+// the ingress reports while a write is still in flight. Once released, each write decides atomically on
+// its scope and identity, as a real backend's primary key does.
+function deferredPort(): { readonly port: StoragePort; inFlight(): number; releaseAll(): void } {
+  const stored = new Map<string, string>();
+  const waiting: Array<() => void> = [];
+  const port: StoragePort = {
+    put(scope, record) {
+      return new Promise<PutResult>((settle) => {
+        waiting.push(() => {
+          const key = `${JSON.stringify(scope)}|${record.eventId}`;
+          const existing = stored.get(key);
+          if (existing === undefined) {
+            stored.set(key, record.occurrenceKey);
+            settle({ kind: "written" });
+          } else {
+            settle(existing === record.occurrenceKey ? { kind: "duplicate" } : { kind: "failed", reason: "conflict" });
+          }
+        });
+      });
+    },
+    get: () => Promise.resolve({ kind: "absent" }),
+    deleteExpired: () => Promise.resolve({ kind: "deleted", count: 0 }),
+  };
+  return {
+    port,
+    inFlight: () => waiting.length,
+    releaseAll: () => {
+      for (const settleWrite of waiting.splice(0)) settleWrite();
+    },
   };
 }
 
@@ -108,12 +144,12 @@ function expectRejection(result: IngressResult, code: string): void {
   assert.equal(result.diagnostic.category, "storage");
 }
 
-test("S1 — a canonical valid record is persisted and retrieved byte-identically", () => {
+test("S1 — a canonical valid record is persisted and retrieved byte-identically", async () => {
   const storage = memoryStorage();
   const ingress = persistingIngress(storage);
   const text = body();
-  assert.deepEqual(submit(ingress, text), { kind: "persisted", eventId: EVENT_ID, senderIdentity: SENDER });
-  const stored = storage.get(TENANT_ALPHA, EVENT_ID);
+  assert.deepEqual(await submit(ingress, text), { kind: "persisted", eventId: EVENT_ID, senderIdentity: SENDER });
+  const stored = await storage.get(TENANT_ALPHA, EVENT_ID);
   assert.equal(stored.kind, "found");
   if (stored.kind !== "found") return;
   assert.equal(stored.record.body, text);
@@ -124,40 +160,40 @@ test("S1 — a canonical valid record is persisted and retrieved byte-identicall
   storage.close();
 });
 
-test("S2 — without storage an admitted occurrence makes no durability claim", () => {
+test("S2 — without storage an admitted occurrence makes no durability claim", async () => {
   const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([TOKEN]) });
-  assert.equal(submit(ingress, body()).kind, "admitted");
+  assert.equal((await submit(ingress, body())).kind, "admitted");
   assert.equal(ingress.metrics().persisted, 0);
 });
 
-test("S3 — an outright write failure rejects without a persisted acknowledgment", () => {
+test("S3 — an outright write failure rejects without a persisted acknowledgment", async () => {
   const ingress = persistingIngress(scriptedPort({ kind: "failed", reason: "backend" }));
-  expectRejection(submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED);
+  expectRejection(await submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED);
   assert.equal(ingress.metrics().persisted, 0);
   assert.equal(ingress.metrics().rejectedStorageWrite, 1);
 });
 
-test("S4 — an indeterminate write is rejected distinctly and treated as not persisted", () => {
+test("S4 — an indeterminate write is rejected distinctly and treated as not persisted", async () => {
   const indeterminate = persistingIngress(scriptedPort({ kind: "indeterminate" }));
-  expectRejection(submit(indeterminate, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
+  expectRejection(await submit(indeterminate, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
   const throwing = persistingIngress(
     scriptedPort(() => {
       throw new Error("connection severed after the request was issued");
     }),
   );
-  expectRejection(submit(throwing, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
+  expectRejection(await submit(throwing, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
   const unrecognised = persistingIngress(scriptedPort({ kind: "maybe" } as unknown as PutResult));
-  expectRejection(submit(unrecognised, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
+  expectRejection(await submit(unrecognised, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
   assert.notEqual(DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE, DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED);
 });
 
-test("S5 — a retry after an indeterminate write leaves one record and is then persisted", () => {
+test("S5 — a retry after an indeterminate write leaves one record and is then persisted", async () => {
   const storage = memoryStorage();
   let reportIndeterminate = true;
   // The write lands, but the port cannot confirm it the first time.
   const lossy: StoragePort = {
-    put(scope, record) {
-      const outcome = storage.put(scope, record);
+    async put(scope, record) {
+      const outcome = await storage.put(scope, record);
       if (!reportIndeterminate) return outcome;
       reportIndeterminate = false;
       return { kind: "indeterminate" };
@@ -166,125 +202,125 @@ test("S5 — a retry after an indeterminate write leaves one record and is then 
     deleteExpired: (scope, now) => storage.deleteExpired(scope, now),
   };
   const ingress = persistingIngress(lossy);
-  expectRejection(submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
+  expectRejection(await submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
   // A redelivery sends the identical occurrence.
-  const retry = submit(ingress, body());
+  const retry = await submit(ingress, body());
   // The first write landed, so the retry finds it: the port's duplicate, acknowledged persisted.
   assert.deepEqual(retry, { kind: "duplicate", eventId: EVENT_ID, senderIdentity: SENDER, acknowledgment: "persisted" });
-  assert.equal(storage.put(TENANT_ALPHA, recordFor(body())).kind, "duplicate", "exactly one record exists");
+  assert.equal((await storage.put(TENANT_ALPHA, recordFor(body()))).kind, "duplicate", "exactly one record exists");
   storage.close();
 });
 
-test("S6 — a byte-identical retry is the port's duplicate outcome, acknowledged as persisted", () => {
+test("S6 — a byte-identical retry is the port's duplicate outcome, acknowledged as persisted", async () => {
   const storage = memoryStorage();
   const ingress = persistingIngress(storage);
-  assert.equal(submit(ingress, body()).kind, "persisted");
+  assert.equal((await submit(ingress, body())).kind, "persisted");
   const expected = { kind: "duplicate", eventId: EVENT_ID, senderIdentity: SENDER, acknowledgment: "persisted" };
-  assert.deepEqual(submit(ingress, body()), expected);
+  assert.deepEqual(await submit(ingress, body()), expected);
   assert.equal(ingress.metrics().persisted, 1);
   assert.equal(ingress.metrics().deduplicated, 1);
   storage.close();
 });
 
-test("S7 — repeated writes of one identity are idempotent at the port", () => {
+test("S7 — repeated writes of one identity are idempotent at the port", async () => {
   const storage = memoryStorage();
   const record = recordFor(body());
-  assert.equal(storage.put(TENANT_ALPHA, record).kind, "written");
-  assert.equal(storage.put(TENANT_ALPHA, record).kind, "duplicate");
+  assert.equal((await storage.put(TENANT_ALPHA, record)).kind, "written");
+  assert.equal((await storage.put(TENANT_ALPHA, record)).kind, "duplicate");
   // A record that differs only in its retry attempt has another occurrence key.
   const differing = recordFor(body({ correlation: { correlation_id: "c1", operation_id: "op1", retry_attempt: 2 } }));
-  assert.deepEqual(storage.put(TENANT_ALPHA, differing), { kind: "failed", reason: "conflict" });
-  const found = storage.get(TENANT_ALPHA, EVENT_ID);
+  assert.deepEqual(await storage.put(TENANT_ALPHA, differing), { kind: "failed", reason: "conflict" });
+  const found = await storage.get(TENANT_ALPHA, EVENT_ID);
   assert.equal(found.kind === "found" && found.record.body, record.body, "the first record is left untouched");
   storage.close();
 });
 
-test("S8 — different content under a stored identity, a different retry attempt included, is a conflict and changes nothing", () => {
+test("S8 — different content under a stored identity, a different retry attempt included, is a conflict and changes nothing", async () => {
   const storage = memoryStorage();
   const first = persistingIngress(storage);
-  assert.equal(submit(first, body()).kind, "persisted");
+  assert.equal((await submit(first, body())).kind, "persisted");
   // A second collector instance has no ledger entry, so the port decides.
   const second = persistingIngress(storage);
   const conflicting = body({ service: { name: "different-service" } });
-  expectRejection(submit(second, conflicting), DIAGNOSTIC_CODES.STORAGE_CONFLICT);
+  expectRejection(await submit(second, conflicting), DIAGNOSTIC_CODES.STORAGE_CONFLICT);
   const differentRetryAttempt = body({ correlation: { correlation_id: "c1", operation_id: "op1", retry_attempt: 1 } });
-  expectRejection(submit(second, differentRetryAttempt), DIAGNOSTIC_CODES.STORAGE_CONFLICT);
-  const found = storage.get(TENANT_ALPHA, EVENT_ID);
+  expectRejection(await submit(second, differentRetryAttempt), DIAGNOSTIC_CODES.STORAGE_CONFLICT);
+  const found = await storage.get(TENANT_ALPHA, EVENT_ID);
   assert.equal(found.kind === "found" && found.record.body, body());
   storage.close();
 });
 
-test("S9 — retention derives from the record's class, identically in two deployments", () => {
+test("S9 — retention derives from the record's class, identically in two deployments", async () => {
   const first = memoryStorage();
   const second = memoryStorage();
   for (const storage of [first, second]) {
-    assert.equal(submit(persistingIngress(storage), body()).kind, "persisted");
+    assert.equal((await submit(persistingIngress(storage), body())).kind, "persisted");
   }
   const expected = ADMITTED_AT + RETENTION_MILLISECONDS.security_standard;
   for (const storage of [first, second]) {
-    const found = storage.get(TENANT_ALPHA, EVENT_ID);
+    const found = await storage.get(TENANT_ALPHA, EVENT_ID);
     assert.equal(found.kind === "found" && found.record.expiresAt, expected);
     storage.close();
   }
 });
 
-test("S10 — a declined retention class is an explicit rejection, never a shorter retention", () => {
+test("S10 — a declined retention class is an explicit rejection, never a shorter retention", async () => {
   const storage = memoryStorage();
   const ingress = persistingIngress(storage);
   const declined = body({ data: { classification: "internal", retention_class: "policy_governed", field_policy_version: "2.1.0" } });
-  const result = submit(ingress, declined);
+  const result = await submit(ingress, declined);
   expectRejection(result, DIAGNOSTIC_CODES.RETENTION_CLASS_DECLINED);
   assert.equal(result.kind === "rejected" && result.diagnostic.path, "/data/retention_class");
-  assert.equal(storage.get(TENANT_ALPHA, EVENT_ID).kind, "absent");
+  assert.equal((await storage.get(TENANT_ALPHA, EVENT_ID)).kind, "absent");
   assert.equal(ingress.metrics().rejectedRetentionDeclined, 1);
   storage.close();
 });
 
-test("S11 — expiry deletes whole records, and nothing before expiry", () => {
+test("S11 — expiry deletes whole records, and nothing before expiry", async () => {
   const storage = memoryStorage();
   const record = recordFor(body());
-  assert.equal(storage.put(TENANT_ALPHA, record).kind, "written");
-  assert.deepEqual(storage.deleteExpired(TENANT_ALPHA, record.expiresAt - 1), { kind: "deleted", count: 0 });
-  const retained = storage.get(TENANT_ALPHA, EVENT_ID);
+  assert.equal((await storage.put(TENANT_ALPHA, record)).kind, "written");
+  assert.deepEqual(await storage.deleteExpired(TENANT_ALPHA, record.expiresAt - 1), { kind: "deleted", count: 0 });
+  const retained = await storage.get(TENANT_ALPHA, EVENT_ID);
   assert.equal(retained.kind === "found" && retained.record.body, record.body, "no field is mutated in place");
-  assert.deepEqual(storage.deleteExpired(TENANT_ALPHA, record.expiresAt), { kind: "deleted", count: 1 });
-  assert.equal(storage.get(TENANT_ALPHA, EVENT_ID).kind, "absent");
+  assert.deepEqual(await storage.deleteExpired(TENANT_ALPHA, record.expiresAt), { kind: "deleted", count: 1 });
+  assert.equal((await storage.get(TENANT_ALPHA, EVENT_ID)).kind, "absent");
   storage.close();
 });
 
-test("S12 — a deleted record leaves no readable copy in the database file", () => {
+test("S12 — a deleted record leaves no readable copy in the database file", async () => {
   const location = resolve(suiteRoot, "secure-delete.db");
   const marker = "RESIDUE_MARKER_5c1e9d";
   const storage = new SqliteStorage({ location });
   const record = recordFor(body({ service: { name: marker } }));
-  assert.equal(storage.put(TENANT_ALPHA, record).kind, "written");
-  assert.equal(storage.deleteExpired(TENANT_ALPHA, record.expiresAt).kind, "deleted");
+  assert.equal((await storage.put(TENANT_ALPHA, record)).kind, "written");
+  assert.equal((await storage.deleteExpired(TENANT_ALPHA, record.expiresAt)).kind, "deleted");
   storage.close();
   assert.equal(readFileSync(location).includes(marker), false, "deleted content survives in the file");
   // Null control: the same marker is present while the record is retained.
   const controlLocation = resolve(suiteRoot, "secure-delete-control.db");
   const control = new SqliteStorage({ location: controlLocation });
-  assert.equal(control.put(TENANT_ALPHA, record).kind, "written");
+  assert.equal((await control.put(TENANT_ALPHA, record)).kind, "written");
   control.close();
   assert.equal(readFileSync(controlLocation).includes(marker), true, "the residue probe cannot see stored content");
 });
 
-test("S13 — tenant scope is enforced on read, and a read without a scope returns nothing", () => {
+test("S13 — tenant scope is enforced on read, and a read without a scope returns nothing", async () => {
   const storage = memoryStorage();
-  assert.equal(submit(persistingIngress(storage), body()).kind, "persisted");
-  assert.equal(storage.get({ kind: "tenant", tenantId: "tenant_beta" }, EVENT_ID).kind, "absent");
-  assert.equal(storage.get({ kind: "cross_tenant", tenantId: "tenant_alpha" }, EVENT_ID).kind, "absent");
-  assert.equal(storage.get(undefined as unknown as StorageScope, EVENT_ID).kind, "absent");
-  assert.equal(storage.get({ kind: "tenant" } as unknown as StorageScope, EVENT_ID).kind, "absent");
-  assert.deepEqual(storage.deleteExpired({ kind: "tenant", tenantId: "tenant_beta" }, Number.MAX_SAFE_INTEGER), {
+  assert.equal((await submit(persistingIngress(storage), body())).kind, "persisted");
+  assert.equal((await storage.get({ kind: "tenant", tenantId: "tenant_beta" }, EVENT_ID)).kind, "absent");
+  assert.equal((await storage.get({ kind: "cross_tenant", tenantId: "tenant_alpha" }, EVENT_ID)).kind, "absent");
+  assert.equal((await storage.get(undefined as unknown as StorageScope, EVENT_ID)).kind, "absent");
+  assert.equal((await storage.get({ kind: "tenant" } as unknown as StorageScope, EVENT_ID)).kind, "absent");
+  assert.deepEqual(await storage.deleteExpired({ kind: "tenant", tenantId: "tenant_beta" }, Number.MAX_SAFE_INTEGER), {
     kind: "deleted",
     count: 0,
   });
-  assert.equal(storage.get(TENANT_ALPHA, EVENT_ID).kind, "found", "another tenant's expiry cannot reach this record");
+  assert.equal((await storage.get(TENANT_ALPHA, EVENT_ID)).kind, "found", "another tenant's expiry cannot reach this record");
   storage.close();
 });
 
-test("S14 — the port offers exactly three operations, none spanning scopes or carrying keys", () => {
+test("S14 — the port offers exactly three operations, none spanning scopes or carrying keys", async () => {
   const operations = Object.getOwnPropertyNames(SqliteStorage.prototype).filter((name) => name !== "constructor");
   assert.deepEqual(operations.sort(), ["close", "deleteExpired", "get", "put"]);
   const storage = memoryStorage();
@@ -294,7 +330,7 @@ test("S14 — the port offers exactly three operations, none spanning scopes or 
   storage.close();
 });
 
-test("S15 — an unnamed, blank, or missing owner role blocks storage", () => {
+test("S15 — an unnamed, blank, or missing owner role blocks storage", async () => {
   const port = scriptedPort({ kind: "written" });
   const authenticator = new SyntheticFixtureAuthenticator([TOKEN]);
   const invalidOwners: unknown[] = [
@@ -313,50 +349,50 @@ test("S15 — an unnamed, blank, or missing owner role blocks storage", () => {
   assert.doesNotThrow(() => new CollectorIngress({ authenticator, storage: { port, owners: OWNERS } }));
 });
 
-test("S16 — a stored record outside the reader's supported set is distinguishable from absence", () => {
+test("S16 — a stored record outside the reader's supported set is distinguishable from absence", async () => {
   const location = resolve(suiteRoot, "migration.db");
   const writer = new SqliteStorage({ location });
-  assert.equal(writer.put(TENANT_ALPHA, recordFor(body())).kind, "written");
+  assert.equal((await writer.put(TENANT_ALPHA, recordFor(body()))).kind, "written");
   writer.close();
   const reader = new SqliteStorage({ location, supportedVersions: ["9.9.9"] });
-  assert.deepEqual(reader.get(TENANT_ALPHA, EVENT_ID), { kind: "unsupported_version", schemaVersion: "2.1.0" });
-  assert.equal(reader.get(TENANT_ALPHA, "00000000-0000-4000-8000-000000000999").kind, "absent");
+  assert.deepEqual(await reader.get(TENANT_ALPHA, EVENT_ID), { kind: "unsupported_version", schemaVersion: "2.1.0" });
+  assert.equal((await reader.get(TENANT_ALPHA, "00000000-0000-4000-8000-000000000999")).kind, "absent");
   reader.close();
 });
 
-test("S17 — a locked database is a definite backend failure, never a persisted acknowledgment", () => {
+test("S17 — a locked database is a definite backend failure, never a persisted acknowledgment", async () => {
   const location = resolve(suiteRoot, "outage.db");
   const storage = new SqliteStorage({ location });
   const holder = new DatabaseSync(location);
   holder.exec("BEGIN EXCLUSIVE");
   try {
-    assert.deepEqual(storage.put(TENANT_ALPHA, recordFor(body())), { kind: "failed", reason: "backend" });
+    assert.deepEqual(await storage.put(TENANT_ALPHA, recordFor(body())), { kind: "failed", reason: "backend" });
     const ingress = persistingIngress(storage);
-    expectRejection(submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED);
+    expectRejection(await submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED);
   } finally {
     holder.exec("ROLLBACK");
     holder.close();
   }
   // Recovery: once the lock is gone the same submission persists.
-  assert.equal(submit(persistingIngress(storage), body()).kind, "persisted");
+  assert.equal((await submit(persistingIngress(storage), body())).kind, "persisted");
   storage.close();
   const closed = new SqliteStorage({ location: ":memory:" });
   closed.close();
-  assert.deepEqual(closed.put(TENANT_ALPHA, recordFor(body())), { kind: "failed", reason: "backend" });
-  assert.deepEqual(closed.get(TENANT_ALPHA, EVENT_ID), { kind: "failed" });
-  assert.deepEqual(closed.deleteExpired(TENANT_ALPHA, ADMITTED_AT), { kind: "failed" });
+  assert.deepEqual(await closed.put(TENANT_ALPHA, recordFor(body())), { kind: "failed", reason: "backend" });
+  assert.deepEqual(await closed.get(TENANT_ALPHA, EVENT_ID), { kind: "failed" });
+  assert.deepEqual(await closed.deleteExpired(TENANT_ALPHA, ADMITTED_AT), { kind: "failed" });
 });
 
-test("S18 — an unresolvable tenant scope is declined before any write", () => {
+test("S18 — an unresolvable tenant scope is declined before any write", async () => {
   const port = scriptedPort({ kind: "written" });
   const ingress = persistingIngress(port);
-  expectRejection(submit(ingress, body({ tenant: { scope: "tenant" } })), DIAGNOSTIC_CODES.STORAGE_SCOPE_UNRESOLVED);
+  expectRejection(await submit(ingress, body({ tenant: { scope: "tenant" } })), DIAGNOSTIC_CODES.STORAGE_SCOPE_UNRESOLVED);
   assert.equal(port.puts.length, 0);
   const platform = persistingIngress(memoryStorage());
-  assert.equal(submit(platform, body({ tenant: { scope: "platform" } })).kind, "persisted");
+  assert.equal((await submit(platform, body({ tenant: { scope: "platform" } }))).kind, "persisted");
 });
 
-test("S19 — storage failures carry no secret, payload, or tenant material", () => {
+test("S19 — storage failures carry no secret, payload, or tenant material", async () => {
   const marker = "SECRET_MARKER_91b0";
   const failures: PutResult[] = [
     { kind: "failed", reason: "backend" },
@@ -365,7 +401,7 @@ test("S19 — storage failures carry no secret, payload, or tenant material", ()
   ];
   for (const failure of failures) {
     const ingress = persistingIngress(scriptedPort(failure));
-    const result = submit(ingress, body({ service: { name: marker } }));
+    const result = await submit(ingress, body({ service: { name: marker } }));
     assert.equal(result.kind, "rejected");
     const serialized = `${JSON.stringify(result)}${JSON.stringify(ingress.metrics())}`;
     for (const secret of [marker, TOKEN, "tenant_alpha"]) {
@@ -374,21 +410,21 @@ test("S19 — storage failures carry no secret, payload, or tenant material", ()
   }
 });
 
-test("S20 — a failed write releases its reservation, so the retry is written rather than deduplicated", () => {
+test("S20 — a failed write releases its reservation, so the retry is written rather than deduplicated", async () => {
   let failNext = true;
   const storage = memoryStorage();
   const flaky: StoragePort = {
     put(scope, record) {
       if (!failNext) return storage.put(scope, record);
       failNext = false;
-      return { kind: "failed", reason: "backend" };
+      return Promise.resolve({ kind: "failed", reason: "backend" });
     },
     get: (scope, eventId) => storage.get(scope, eventId),
     deleteExpired: (scope, now) => storage.deleteExpired(scope, now),
   };
   const ingress = persistingIngress(flaky);
-  expectRejection(submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED);
-  assert.equal(submit(ingress, body()).kind, "persisted");
+  expectRejection(await submit(ingress, body()), DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED);
+  assert.equal((await submit(ingress, body())).kind, "persisted");
   assert.equal(ingress.metrics().deduplicated, 0);
   storage.close();
 });
@@ -416,7 +452,7 @@ function canonical(value: unknown): string {
   return JSON.stringify(value);
 }
 
-test("S21 — the compatibility manifest states the shipped version set and stage order", () => {
+test("S21 — the compatibility manifest states the shipped version set and stage order", async () => {
   const manifestPath = resolve(dirname(fileURLToPath(import.meta.url)), "..", "compatibility.json");
   const manifest = JSON.parse(readFileSync(manifestPath, "utf8")) as {
     readonly collector: { readonly supportedContractVersions: string[]; readonly ingressOrder: string[] };
@@ -435,13 +471,13 @@ test("S21 — the compatibility manifest states the shipped version set and stag
   ]);
 });
 
-test("S22 — storage-backed deduplication is not bounded by the in-memory ledger's capacity (#478)", () => {
+test("S22 — storage-backed deduplication is not bounded by the in-memory ledger's capacity (#478)", async () => {
   const storage = memoryStorage();
   const ingress = persistingIngress(storage);
   const distinct = 200;
   for (let index = 0; index < distinct; index += 1) {
     const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-    const result = submit(ingress, body({ event: { ...(event().event as Record<string, unknown>), id } }));
+    const result = await submit(ingress, body({ event: { ...(event().event as Record<string, unknown>), id } }));
     assert.equal(result.kind, "persisted", `identity ${index} was not persisted: ${JSON.stringify(result)}`);
   }
   assert.equal(ingress.metrics().persisted, distinct);
@@ -451,32 +487,102 @@ test("S22 — storage-backed deduplication is not bounded by the in-memory ledge
   const kinds = new Set<string>();
   for (let index = 0; index < 33; index += 1) {
     const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-    kinds.add(submit(admissionOnly, body({ event: { ...(event().event as Record<string, unknown>), id } })).kind);
+    kinds.add((await submit(admissionOnly, body({ event: { ...(event().event as Record<string, unknown>), id } }))).kind);
   }
   assert.deepEqual([...kinds].sort(), ["admitted", "rejected"]);
   assert.equal(admissionOnly.metrics().rejectedDeduplicationCapacity, 1);
   storage.close();
 });
 
-test("S23 — with storage the identity is the record's scope and event id, whichever sender submits it", () => {
+test("S23 — with storage the identity is the record's scope and event id, whichever sender submits it", async () => {
   const storage = memoryStorage();
   const ingress = new CollectorIngress({
     authenticator: new SyntheticFixtureAuthenticator([TOKEN, "fixture-token-b"]),
     now: () => ADMITTED_AT,
     storage: { port: storage, owners: OWNERS },
   });
-  assert.equal(submit(ingress, body()).kind, "persisted");
-  const sameOccurrence = ingress.submit({ credentials: { credential: "fixture-token-b" }, body: body() });
+  assert.equal((await submit(ingress, body())).kind, "persisted");
+  const sameOccurrence = await ingress.submit({ credentials: { credential: "fixture-token-b" }, body: body() });
   assert.deepEqual(sameOccurrence, {
     kind: "duplicate",
     eventId: EVENT_ID,
     senderIdentity: "synthetic:fixture-token-b",
     acknowledgment: "persisted",
   });
-  const differentContent = ingress.submit({
+  const differentContent = await ingress.submit({
     credentials: { credential: "fixture-token-b" },
     body: body({ service: { name: "other-service" } }),
   });
   expectRejection(differentContent, DIAGNOSTIC_CODES.STORAGE_CONFLICT);
   storage.close();
+});
+
+// The asynchronous storage port (#976; add-collector-live-poc-deployment task 2.1).
+test("A2 — with storage, submit() returns a promise whose outcome waits for the write to settle", async () => {
+  const deferred = deferredPort();
+  const ingress = persistingIngress(deferred.port);
+  const pending: unknown = ingress.submit({ credentials: { credential: TOKEN }, body: body() });
+  assert.ok(pending instanceof Promise, "submit() must return a promise with storage");
+  let settled: IngressResult | undefined;
+  void (pending as Promise<IngressResult>).then((result) => {
+    settled = result;
+  });
+  await nextMacrotask();
+  assert.equal(settled, undefined, "no outcome may be reported while the write is in flight");
+  assert.equal(deferred.inFlight(), 1);
+  deferred.releaseAll();
+  assert.deepEqual(await pending, { kind: "persisted", eventId: EVENT_ID, senderIdentity: SENDER });
+});
+
+test("A3 — a write that rejects or throws after it was issued is indeterminate, and only once it settles", async () => {
+  const severed = new Error("connection severed after the request was issued");
+  const failingWrites: ReadonlyArray<(released: Promise<void>) => Promise<PutResult>> = [
+    (released) => released.then(() => Promise.reject(severed)),
+    async (released) => {
+      await released;
+      throw severed;
+    },
+  ];
+  for (const failingWrite of failingWrites) {
+    let release: () => void = () => undefined;
+    const released = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const ingress = persistingIngress({ ...scriptedPort({ kind: "written" }), put: () => failingWrite(released) });
+    const pending = ingress.submit({ credentials: { credential: TOKEN }, body: body() });
+    let settled: IngressResult | undefined;
+    void Promise.resolve(pending).then((result) => {
+      settled = result;
+    });
+    await nextMacrotask();
+    assert.equal(settled, undefined, "no outcome may be reported before the failing write settles");
+    release();
+    expectRejection(await pending, DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE);
+    assert.equal(ingress.metrics().persisted, 0);
+    assert.equal(ingress.metrics().rejectedStorageIndeterminate, 1);
+  }
+});
+
+test("A4 — two concurrent submissions of one identity give one persisted and one duplicate acknowledged persisted", async () => {
+  const deferred = deferredPort();
+  const ingress = persistingIngress(deferred.port);
+  const first = ingress.submit({ credentials: { credential: TOKEN }, body: body() });
+  const second = ingress.submit({ credentials: { credential: TOKEN }, body: body() });
+  await nextMacrotask();
+  assert.equal(deferred.inFlight(), 2, "both writes are in flight before either settles");
+  deferred.releaseAll();
+  const outcomes = await Promise.all([first, second]);
+  assert.deepEqual(
+    outcomes.map((outcome) => outcome.kind).sort(),
+    ["duplicate", "persisted"],
+  );
+  const duplicate = outcomes.find((outcome) => outcome.kind === "duplicate");
+  assert.deepEqual(duplicate, {
+    kind: "duplicate",
+    eventId: EVENT_ID,
+    senderIdentity: SENDER,
+    acknowledgment: "persisted",
+  });
+  assert.equal(ingress.metrics().persisted, 1);
+  assert.equal(ingress.metrics().deduplicated, 1);
 });

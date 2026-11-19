@@ -1,8 +1,9 @@
 // The collector storage port (#115), implementing the ratified
 // collector-storage-semantics capability (#114).
 //
-// Exactly three operations, each returning a member of a closed union and
-// never throwing across the port. `put` is idempotent on (scope, event
+// Exactly three operations, each resolving to a member of a closed union and
+// never rejecting across the port. They are asynchronous so that a network
+// backend fits the same port as the embedded one (#976). `put` is idempotent on (scope, event
 // identity). No operation accepts more than one scope, so cross-tenant
 // retrieval has no expressible form. No operation accepts, returns, or logs
 // key material: encryption at rest is the volume's, under a key owner the
@@ -46,9 +47,9 @@ export type DeleteExpiredResult =
   | { readonly kind: "failed" };
 
 export interface StoragePort {
-  put(scope: StorageScope, record: StoredRecord): PutResult;
-  get(scope: StorageScope, eventId: string): GetResult;
-  deleteExpired(scope: StorageScope, now: number): DeleteExpiredResult;
+  put(scope: StorageScope, record: StoredRecord): Promise<PutResult>;
+  get(scope: StorageScope, eventId: string): Promise<GetResult>;
+  deleteExpired(scope: StorageScope, now: number): Promise<DeleteExpiredResult>;
 }
 
 // The three roles a deployment fills before storage is enabled. Naming them

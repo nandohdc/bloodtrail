@@ -113,18 +113,18 @@ function expectAdmission(result: IngressResult): asserts result is Extract<Ingre
   assert.equal(result.kind, "admitted");
 }
 
-test("E1 — authenticated, size-bounded, schema-valid, supported version is admitted", () => {
+test("E1 — authenticated, size-bounded, schema-valid, supported version is admitted", async () => {
   const { ingress } = ingressWithCountingParse();
-  const result = ingress.submit(authenticated(validBody()));
+  const result = await ingress.submit(authenticated(validBody()));
   expectAdmission(result);
   assert.equal(result.eventId, "00000000-0000-4000-8000-000000000001");
   assert.equal(result.senderIdentity, `synthetic:${FIXTURE_TOKEN}`);
   assert.equal(ingress.metrics().accepted, 1);
 });
 
-test("E2 — missing authentication is rejected before the parse stage runs", () => {
+test("E2 — missing authentication is rejected before the parse stage runs", async () => {
   const { ingress, parseCalls } = ingressWithCountingParse();
-  const result = ingress.submit({ body: validBody() });
+  const result = await ingress.submit({ body: validBody() });
   assert.equal(result.kind, "rejected");
   if (result.kind !== "rejected") return;
   assert.equal(result.diagnostic.code, DIAGNOSTIC_CODES.AUTH_MISSING);
@@ -134,28 +134,28 @@ test("E2 — missing authentication is rejected before the parse stage runs", ()
   assert.equal(ingress.metrics().accepted, 0);
 });
 
-test("E3 — malformed authentication is rejected before the parse stage runs", () => {
+test("E3 — malformed authentication is rejected before the parse stage runs", async () => {
   const { ingress, parseCalls } = ingressWithCountingParse();
-  const result = ingress.submit({ credentials: 42, body: validBody() });
+  const result = await ingress.submit({ credentials: 42, body: validBody() });
   assert.equal(result.kind, "rejected");
   if (result.kind !== "rejected") return;
   assert.equal(result.diagnostic.code, DIAGNOSTIC_CODES.AUTH_MALFORMED);
   assert.equal(parseCalls(), 0, "parse must not run for malformed authentication");
 });
 
-test("E4 — well-formed but wrong authentication is rejected before the parse stage runs", () => {
+test("E4 — well-formed but wrong authentication is rejected before the parse stage runs", async () => {
   const { ingress, parseCalls } = ingressWithCountingParse();
-  const result = ingress.submit({ credentials: { credential: "wrong-token" }, body: validBody() });
+  const result = await ingress.submit({ credentials: { credential: "wrong-token" }, body: validBody() });
   assert.equal(result.kind, "rejected");
   if (result.kind !== "rejected") return;
   assert.equal(result.diagnostic.code, DIAGNOSTIC_CODES.AUTH_REJECTED);
   assert.equal(parseCalls(), 0, "parse must not run for an invalid credential");
 });
 
-test("E5 — a body over the derived event_max_bytes bound is rejected before parse", () => {
+test("E5 — a body over the derived event_max_bytes bound is rejected before parse", async () => {
   const { ingress, parseCalls } = ingressWithCountingParse();
   const oversized = "a".repeat(65_537);
-  const result = ingress.submit(authenticated(oversized));
+  const result = await ingress.submit(authenticated(oversized));
   assert.equal(result.kind, "rejected");
   if (result.kind !== "rejected") return;
   assert.equal(result.diagnostic.code, DIAGNOSTIC_CODES.SIZE_EXCEEDED);
@@ -164,7 +164,7 @@ test("E5 — a body over the derived event_max_bytes bound is rejected before pa
   assert.equal(ingress.metrics().rejectedSize, 1);
 });
 
-test("E5b — a body exactly at the derived bound passes the size stage", () => {
+test("E5b — a body exactly at the derived bound passes the size stage", async () => {
   const { ingress } = ingressWithCountingParse();
   const padding = 65_536 - new TextEncoder().encode(validBody()).byteLength;
   assert.ok(padding > 0, "fixture must be smaller than the contract bound");
@@ -172,7 +172,7 @@ test("E5b — a body exactly at the derived bound passes the size stage", () => 
     "security_standard",
     `security_standard${"x".repeat(padding)}`,
   );
-  const result = ingress.submit(authenticated(padded));
+  const result = await ingress.submit(authenticated(padded));
   // The padded fixture is structurally invalid (string max), so this asserts
   // the size stage passed and the schema stage rejected it — the size stage
   // did not reject a body within the derived bound.
@@ -181,10 +181,10 @@ test("E5b — a body exactly at the derived bound passes the size stage", () => 
   assert.notEqual(result.diagnostic.code, DIAGNOSTIC_CODES.SIZE_EXCEEDED);
 });
 
-test("E6 — schema-invalid body is rejected with the generated validator's bounded diagnostic", () => {
+test("E6 — schema-invalid body is rejected with the generated validator's bounded diagnostic", async () => {
   const { ingress } = ingressWithCountingParse();
   const invalid = JSON.stringify({ ...VALID_EVENT, event: { ...VALID_EVENT.event, id: "not-a-uuid" } });
-  const result = ingress.submit(authenticated(invalid));
+  const result = await ingress.submit(authenticated(invalid));
   assert.equal(result.kind, "rejected");
   if (result.kind !== "rejected") return;
   assert.equal(result.diagnostic.code, DIAGNOSTIC_CODES.SCHEMA_INVALID);
@@ -195,10 +195,10 @@ test("E6 — schema-invalid body is rejected with the generated validator's boun
   assert.equal(ingress.metrics().accepted, 0);
 });
 
-test("E7 — an unsupported contract version is rejected distinctly from a schema rejection", () => {
+test("E7 — an unsupported contract version is rejected distinctly from a schema rejection", async () => {
   const { ingress } = ingressWithCountingParse();
   const unsupported = JSON.stringify({ ...VALID_EVENT, schema: { name: "security-audit-event", version: "3.0.0" } });
-  const result = ingress.submit(authenticated(unsupported));
+  const result = await ingress.submit(authenticated(unsupported));
   assert.equal(result.kind, "rejected");
   if (result.kind !== "rejected") return;
   assert.equal(result.diagnostic.code, DIAGNOSTIC_CODES.VERSION_UNSUPPORTED);
@@ -208,7 +208,7 @@ test("E7 — an unsupported contract version is rejected distinctly from a schem
   assert.equal(ingress.metrics().rejectedVersion, 1);
 });
 
-test("E8 — diagnostics and metrics carry no secrets or payloads", () => {
+test("E8 — diagnostics and metrics carry no secrets or payloads", async () => {
   const { ingress } = ingressWithCountingParse();
   const marker = "SECRET_MARKER_7f3a";
   const secretEvent = {
@@ -227,7 +227,7 @@ test("E8 — diagnostics and metrics carry no secrets or payloads", () => {
     authenticated(JSON.stringify(secretEvent)), // accepted but payload-derived strings exist
   ];
   for (const submission of submissions) {
-    const result = ingress.submit(submission);
+    const result = await ingress.submit(submission);
     if (result.kind === "rejected") {
       const serialized = JSON.stringify(result.diagnostic);
       assert.ok(!serialized.includes(marker), `diagnostic leaked submission material: ${serialized}`);
@@ -240,10 +240,10 @@ test("E8 — diagnostics and metrics carry no secrets or payloads", () => {
   assert.deepEqual(Object.keys(metrics).sort(), [...EXPECTED_METRIC_KEYS].sort());
 });
 
-test("N0 — null control: distinct event identities are both admitted", () => {
+test("N0 — null control: distinct event identities are both admitted", async () => {
   const { ingress } = ingressWithCountingParse();
-  const first = ingress.submit(authenticated(validBody()));
-  const second = ingress.submit(authenticated(bodyWithEvent({ id: "00000000-0000-4000-8000-000000000002" })));
+  const first = await ingress.submit(authenticated(validBody()));
+  const second = await ingress.submit(authenticated(bodyWithEvent({ id: "00000000-0000-4000-8000-000000000002" })));
   expectAdmission(first);
   expectAdmission(second);
   assert.equal(ingress.metrics().accepted, 2);
@@ -255,13 +255,13 @@ test("N0 — null control: distinct event identities are both admitted", () => {
   assert.deepEqual(Object.keys(ingress.metrics()).sort(), [...EXPECTED_METRIC_KEYS].sort());
 });
 
-test("supported contract versions are exactly the derived canonical set", () => {
+test("supported contract versions are exactly the derived canonical set", async () => {
   assert.deepEqual(SUPPORTED_CONTRACT_VERSIONS, ["2.1.0"]);
 });
 
-test("admission makes no delivery or durability claim", () => {
+test("admission makes no delivery or durability claim", async () => {
   const { ingress } = ingressWithCountingParse();
-  const result = ingress.submit(authenticated(validBody()));
+  const result = await ingress.submit(authenticated(validBody()));
   expectAdmission(result);
   const admission = result;
   assert.deepEqual(
@@ -270,10 +270,10 @@ test("admission makes no delivery or durability claim", () => {
   );
 });
 
-test("D1 — a byte-identical retry from the same sender has a distinct duplicate outcome", () => {
+test("D1 — a byte-identical retry from the same sender has a distinct duplicate outcome", async () => {
   const { ingress } = ingressWithCountingParse();
-  expectAdmission(ingress.submit(authenticated(validBody())));
-  const duplicate = ingress.submit(authenticated(validBody()));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
+  const duplicate = await ingress.submit(authenticated(validBody()));
   assert.deepEqual(duplicate, {
     kind: "duplicate",
     eventId: "00000000-0000-4000-8000-000000000001",
@@ -284,10 +284,10 @@ test("D1 — a byte-identical retry from the same sender has a distinct duplicat
   assert.equal(JSON.stringify(ingress.metrics()).includes('"deduplicated":1'), true);
 });
 
-test("D2 — reuse of a live sender/event identity with different bytes is rejected as a conflict", () => {
+test("D2 — reuse of a live sender/event identity with different bytes is rejected as a conflict", async () => {
   const { ingress } = ingressWithCountingParse();
-  expectAdmission(ingress.submit(authenticated(validBody())));
-  const conflict = ingress.submit(authenticated(bodyWithProducer({ name: "different-producer" })));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
+  const conflict = await ingress.submit(authenticated(bodyWithProducer({ name: "different-producer" })));
   assert.deepEqual(conflict, {
     kind: "rejected",
     diagnostic: {
@@ -300,16 +300,16 @@ test("D2 — reuse of a live sender/event identity with different bytes is rejec
   assert.equal(JSON.stringify(ingress.metrics()).includes('"rejectedDuplicateConflict":1'), true);
 });
 
-test("D3 — the same event identity is independent for different authenticated senders", () => {
+test("D3 — the same event identity is independent for different authenticated senders", async () => {
   const ingress = ingressWithClock(() => 0, [FIXTURE_TOKEN, SECOND_FIXTURE_TOKEN]);
-  expectAdmission(ingress.submit(authenticatedAs(FIXTURE_TOKEN, validBody())));
-  const secondSender = ingress.submit(authenticatedAs(SECOND_FIXTURE_TOKEN, validBody()));
+  expectAdmission(await ingress.submit(authenticatedAs(FIXTURE_TOKEN, validBody())));
+  const secondSender = await ingress.submit(authenticatedAs(SECOND_FIXTURE_TOKEN, validBody()));
   expectAdmission(secondSender);
   assert.equal(secondSender.senderIdentity, `synthetic:${SECOND_FIXTURE_TOKEN}`);
   assert.equal(ingress.metrics().accepted, 2);
 });
 
-test("D4 — every stage before deduplication rejects without reserving identity capacity", () => {
+test("D4 — every stage before deduplication rejects without reserving identity capacity", async () => {
   const { ingress } = ingressWithCountingParse();
   const failedSubmissions: Submission[] = [
     { body: validBody() },
@@ -320,55 +320,56 @@ test("D4 — every stage before deduplication rejects without reserving identity
     authenticated(JSON.stringify({ ...VALID_EVENT, schema: { name: "security-audit-event", version: "3.0.0" } })),
   ];
   for (const submission of failedSubmissions) {
-    assert.equal(ingress.submit(submission).kind, "rejected");
+    assert.equal((await ingress.submit(submission)).kind, "rejected");
   }
   assert.equal(JSON.stringify(ingress.metrics()).includes('"deduplicated":0'), true);
-  expectAdmission(ingress.submit(authenticated(validBody())));
-  const duplicate = ingress.submit(authenticated(validBody()));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
+  const duplicate = await ingress.submit(authenticated(validBody()));
   assert.equal((duplicate as { readonly kind: string }).kind, "duplicate");
   assert.equal(ingress.metrics().accepted, 1);
 });
 
-test("D5 — a re-entrant validation call cannot produce two admissions", () => {
+test("D5 — a re-entrant validation call cannot produce two admissions", async () => {
   let ingress: CollectorIngress;
   let reentered = false;
-  let nested: IngressResult | undefined;
+  let nestedSubmission: Promise<IngressResult> | undefined;
   ingress = new CollectorIngress({
     authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]),
     validate: (value) => {
       if (!reentered) {
         reentered = true;
-        nested = ingress.submit(authenticated(validBody()));
+        nestedSubmission = ingress.submit(authenticated(validBody()));
       }
       return { valid: true, value };
     },
   });
-  const outer = ingress.submit(authenticated(validBody()));
+  const outer = await ingress.submit(authenticated(validBody()));
+  const nested = await nestedSubmission;
   assert.equal((nested as { readonly kind: string }).kind, "admitted");
   assert.equal((outer as { readonly kind: string }).kind, "duplicate");
   assert.equal(ingress.metrics().accepted, 1);
   assert.equal(JSON.stringify(ingress.metrics()).includes('"deduplicated":1'), true);
 });
 
-test("D6 — an exact duplicate remains live before five minutes and is admissible after expiry", () => {
+test("D6 — an exact duplicate remains live before five minutes and is admissible after expiry", async () => {
   let time = 0;
   const ingress = ingressWithClock(() => time);
-  expectAdmission(ingress.submit(authenticated(validBody())));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
   time = 299_999;
-  const liveDuplicate = ingress.submit(authenticated(validBody()));
+  const liveDuplicate = await ingress.submit(authenticated(validBody()));
   assert.equal((liveDuplicate as { readonly kind: string }).kind, "duplicate");
   time = 300_000;
-  expectAdmission(ingress.submit(authenticated(validBody())));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
   assert.equal(ingress.metrics().accepted, 2);
 });
 
-test("D7 — the thirty-third live sender/event record is rejected without evicting a live identity", () => {
+test("D7 — the thirty-third live sender/event record is rejected without evicting a live identity", async () => {
   const ingress = ingressWithClock(() => 0);
   for (let index = 1; index <= 32; index += 1) {
     const id = `00000000-0000-4000-8000-${String(index).padStart(12, "0")}`;
-    expectAdmission(ingress.submit(authenticated(bodyWithEvent({ id }))));
+    expectAdmission(await ingress.submit(authenticated(bodyWithEvent({ id }))));
   }
-  const thirtyThird = ingress.submit(authenticated(bodyWithEvent({ id: "00000000-0000-4000-8000-000000000033" })));
+  const thirtyThird = await ingress.submit(authenticated(bodyWithEvent({ id: "00000000-0000-4000-8000-000000000033" })));
   assert.deepEqual(thirtyThird, {
     kind: "rejected",
     diagnostic: {
@@ -377,28 +378,28 @@ test("D7 — the thirty-third live sender/event record is rejected without evict
       path: "/event/id",
     },
   });
-  const stillLive = ingress.submit(authenticated(bodyWithEvent({ id: "00000000-0000-4000-8000-000000000001" })));
+  const stillLive = await ingress.submit(authenticated(bodyWithEvent({ id: "00000000-0000-4000-8000-000000000001" })));
   assert.equal((stillLive as { readonly kind: string }).kind, "duplicate");
   assert.equal(ingress.metrics().accepted, 32);
   assert.equal(JSON.stringify(ingress.metrics()).includes('"rejectedDeduplicationCapacity":1'), true);
 });
 
-test("D8 — duplicate outcomes, diagnostics, and metrics do not disclose payload markers", () => {
+test("D8 — duplicate outcomes, diagnostics, and metrics do not disclose payload markers", async () => {
   const { ingress } = ingressWithCountingParse();
   const marker = "SECRET_MARKER_9d18";
   const secretBody = bodyWithProducer({ name: `producer-${marker}` });
-  expectAdmission(ingress.submit(authenticated(validBody())));
-  const duplicate = ingress.submit(authenticated(validBody()));
-  const conflict = ingress.submit(authenticated(secretBody));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
+  const duplicate = await ingress.submit(authenticated(validBody()));
+  const conflict = await ingress.submit(authenticated(secretBody));
   const publicText = JSON.stringify({ duplicate, conflict, metrics: ingress.metrics() });
   assert.ok(!publicText.includes(marker), `public duplicate state leaked submission material: ${publicText}`);
   assert.ok(!publicText.includes("producer-fixture"), "public duplicate state leaked a retained body field");
 });
 
-test("D9 — a body that differs only in its correlation.retry_attempt is a conflict, not a duplicate (#577)", () => {
+test("D9 — a body that differs only in its correlation.retry_attempt is a conflict, not a duplicate (#577)", async () => {
   const { ingress } = ingressWithCountingParse();
-  expectAdmission(ingress.submit(authenticated(validBody())));
-  const differing = ingress.submit(authenticated(bodyWithCorrelation({ retry_attempt: 1 })));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
+  const differing = await ingress.submit(authenticated(bodyWithCorrelation({ retry_attempt: 1 })));
   assert.deepEqual(differing, {
     kind: "rejected",
     diagnostic: {
@@ -411,22 +412,35 @@ test("D9 — a body that differs only in its correlation.retry_attempt is a conf
   assert.equal(JSON.stringify(ingress.metrics()).includes('"rejectedDuplicateConflict":1'), true);
 
   // Null control: an identical redelivery of the retained occurrence is still a duplicate.
-  const redelivery = ingress.submit(authenticated(validBody()));
+  const redelivery = await ingress.submit(authenticated(validBody()));
   assert.equal((redelivery as { readonly kind: string }).kind, "duplicate");
 });
 
-test("D10 — a re-execution, with its own event ID, is admitted independently of the original (#577)", () => {
+test("D10 — a re-execution, with its own event ID, is admitted independently of the original (#577)", async () => {
   const { ingress } = ingressWithCountingParse();
-  expectAdmission(ingress.submit(authenticated(validBody())));
+  expectAdmission(await ingress.submit(authenticated(validBody())));
   const reExecution = JSON.stringify({
     ...VALID_EVENT,
     event: { ...VALID_EVENT.event, id: "00000000-0000-4000-8000-000000000002" },
     correlation: { ...VALID_EVENT.correlation, retry_attempt: 1, original_event_id: VALID_EVENT.event.id },
   });
-  expectAdmission(ingress.submit(authenticated(reExecution)));
+  expectAdmission(await ingress.submit(authenticated(reExecution)));
   assert.equal(ingress.metrics().accepted, 2);
 
   // The original's retained record is unchanged, so its identical redelivery is still a duplicate.
-  const redelivery = ingress.submit(authenticated(validBody()));
+  const redelivery = await ingress.submit(authenticated(validBody()));
   assert.equal((redelivery as { readonly kind: string }).kind, "duplicate");
+});
+
+// The asynchronous ingress (#976; add-collector-live-poc-deployment task 2.1). submit() always returns a
+// promise, with or without storage, so every caller learns one interface.
+test("A1 — without storage, submit() returns a promise that resolves to the admission", async () => {
+  const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
+  const pending: unknown = ingress.submit(authenticated(validBody()));
+  assert.ok(pending instanceof Promise, "submit() must return a promise without storage");
+  assert.deepEqual(await pending, {
+    kind: "admitted",
+    eventId: VALID_EVENT.event.id,
+    senderIdentity: `synthetic:${FIXTURE_TOKEN}`,
+  });
 });

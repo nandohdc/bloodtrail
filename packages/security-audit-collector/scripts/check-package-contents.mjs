@@ -166,11 +166,13 @@ try {
       correlation: { correlation_id: "c1", operation_id: "op1" },
       data: { classification: "internal", retention_class: "security_standard", field_policy_version: "2.1.0" },
     });
-    const admitted = ingress.submit({ credentials: { credential: "fixture-token-a" }, body: fixture });
+    const pendingAdmission = ingress.submit({ credentials: { credential: "fixture-token-a" }, body: fixture });
+    assert.ok(pendingAdmission instanceof Promise, "submit() returns a promise");
+    const admitted = await pendingAdmission;
     assert.equal(admitted.kind, "admitted");
     assert.equal(admitted.eventId, "00000000-0000-4000-8000-000000000001");
 
-    const rejected = ingress.submit({ body: fixture });
+    const rejected = await ingress.submit({ body: fixture });
     assert.equal(rejected.kind, "rejected");
     assert.equal(rejected.diagnostic.code, "COLLECTOR_AUTH_MISSING");
 
@@ -184,9 +186,9 @@ try {
       },
     });
     const platformFixture = fixture.replace('"tenant":{"scope":"tenant"}', '"tenant":{"scope":"platform"}');
-    const persisted = persisting.submit({ credentials: { credential: "fixture-token-a" }, body: platformFixture });
+    const persisted = await persisting.submit({ credentials: { credential: "fixture-token-a" }, body: platformFixture });
     assert.equal(persisted.kind, "persisted");
-    const stored = storage.get({ kind: "platform" }, "00000000-0000-4000-8000-000000000001");
+    const stored = await storage.get({ kind: "platform" }, "00000000-0000-4000-8000-000000000001");
     assert.equal(stored.kind, "found");
     assert.equal(stored.record.body, platformFixture);
     storage.close();
