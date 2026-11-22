@@ -1,0 +1,114 @@
+// Mutation control for the server's dependency and scope gates (task 2.5).
+//
+// Each case copies the built package into a throwaway directory, never the
+// live tree, plants one defect, and runs the real gate scripts there. The
+// unmutated copy is the null control: both gates pass on it, so each failure
+// below is the plant's doing.
+
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { appendFileSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const packageRoot = resolve(dirname(fileURLToPath(import.meta.url)), "..");
+const suiteRoot = mkdtempSync(resolve(tmpdir(), "bloodtrail-server-gates-"));
+test.after(() => rmSync(suiteRoot, { recursive: true, force: true }));
+
+const GATES = ["scripts/check-dependencies.mjs", "scripts/check-scope.mjs"] as const;
+type Gate = (typeof GATES)[number];
+
+interface GateRun {
+  readonly status: number | null;
+  readonly output: string;
+}
+
+let caseNumber = 0;
+
+// A copy laid out like the repository, with the collector beside it, so the
+// server's `file:../security-audit-collector` reference still resolves.
+function copyPackage(): string {
+  caseNumber += 1;
+  const root = resolve(suiteRoot, `case-${caseNumber}`, "packages");
+  const copy = resolve(root, "security-audit-collector-server");
+  mkdirSync(copy, { recursive: true });
+  for (const entry of ["dist", "src", "scripts", "package.json", "package-lock.json"]) {
+    cpSync(resolve(packageRoot, entry), resolve(copy, entry), { recursive: true });
+  }
+  symlinkSync(resolve(packageRoot, "node_modules"), resolve(copy, "node_modules"), "dir");
+  symlinkSync(resolve(packageRoot, "../security-audit-collector"), resolve(root, "security-audit-collector"), "dir");
+  return copy;
+}
+
+function runGate(copy: string, gate: Gate): GateRun {
+  const result = spawnSync(process.execPath, [gate], { cwd: copy, encoding: "utf8" });
+  return { status: result.status, output: `${result.stdout}${result.stderr}` };
+}
+
+// Adds a statement on a line of its own. A shipped file ends with its
+// source-map comment and no newline, so a bare append would land inside that
+// comment and plant nothing.
+function plant(copy: string, file: string, statement: string): void {
+  appendFileSync(resolve(copy, file), `\n${statement}\n`);
+}
+
+function editManifest(copy: string, edit: (manifest: Record<string, unknown>) => void): void {
+  const path = resolve(copy, "package.json");
+  const manifest = JSON.parse(readFileSync(path, "utf8")) as Record<string, unknown>;
+  edit(manifest);
+  writeFileSync(path, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+
+function assertFails(copy: string, gate: Gate, expected: RegExp): void {
+  const run = runGate(copy, gate);
+  assert.notEqual(run.status, 0, `${gate} passed on a planted defect`);
+  assert.match(run.output, expected, `${gate} failed for an unexpected reason:\n${run.output}`);
+}
+
+test("G0 null control: both gates pass on the unmutated package", () => {
+  const copy = copyPackage();
+  for (const gate of GATES) {
+    const run = runGate(copy, gate);
+    assert.equal(run.status, 0, `${gate} failed on the unmutated package:\n${run.output}`);
+  }
+});
+
+test("G1 a planted third runtime dependency fails both gates", () => {
+  const copy = copyPackage();
+  editManifest(copy, (manifest) => {
+    (manifest["dependencies"] as Record<string, string>)["left-pad"] = "1.3.0";
+  });
+  plant(copy, "dist/index.js", 'import "left-pad";');
+  assertFails(copy, "scripts/check-dependencies.mjs", /runtime dependencies must be exactly/);
+  assertFails(copy, "scripts/check-scope.mjs", /runtime dependencies must be exactly/);
+});
+
+test("G2 an undeclared package imported by a shipped artifact fails both gates", () => {
+  const copy = copyPackage();
+  plant(copy, "dist/migrate.js", 'import "left-pad";');
+  assertFails(copy, "scripts/check-dependencies.mjs", /dist\/migrate\.js: undeclared dependency "left-pad"/);
+  assertFails(copy, "scripts/check-scope.mjs", /dist\/migrate\.js: undeclared dependency "left-pad"/);
+});
+
+test("G3 a planted forbidden built-in fails both gates", () => {
+  const copy = copyPackage();
+  plant(copy, "dist/postgres-storage.js", 'import { exec } from "node:child_process";');
+  assertFails(copy, "scripts/check-dependencies.mjs", /forbidden built-in "node:child_process"/);
+  assertFails(copy, "scripts/check-scope.mjs", /forbidden built-in "node:child_process"/);
+});
+
+test("G4 a planted unauthorized integration fails the scope gate", () => {
+  const copy = copyPackage();
+  writeFileSync(resolve(copy, "src/siem-exporter.ts"), "export const planted = true;\n");
+  assertFails(copy, "scripts/check-scope.mjs", /src\/siem-exporter\.ts: forbidden integration filename/);
+});
+
+test("G5 a second entry point fails the scope gate", () => {
+  const copy = copyPackage();
+  editManifest(copy, (manifest) => {
+    (manifest["exports"] as Record<string, unknown>)["./internal"] = "./dist/postgres-storage.js";
+  });
+  assertFails(copy, "scripts/check-scope.mjs", /exports only its root entry point/);
+});
