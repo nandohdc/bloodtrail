@@ -1,0 +1,140 @@
+// The migration and the server use separate database identities (design D4).
+//
+// The migrator owns the table and runs the DDL. The writer, which the server
+// logs in as, may only read and insert: it never runs DDL and never deletes.
+// Each refusal is checked on a real PostgreSQL 17 server, and a planted grant
+// shows that the probe would notice a widened writer.
+
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { describe, test } from "node:test";
+
+import type pg from "pg";
+
+import { SUPPORTED_CONTRACT_VERSIONS, type StorageScope } from "@bloodtrail/security-audit-collector";
+
+import { createPostgresStorage } from "../dist/index.js";
+import {
+  MIGRATOR_ROLE,
+  POSTGRES_SKIP,
+  WRITER_ROLE,
+  createTestDatabase,
+  migrateAsMigrator,
+  queryAs,
+  type TestDatabase,
+} from "./support/postgres.js";
+
+const SCOPE: StorageScope = { kind: "tenant", tenantId: "tenant_alpha" };
+
+// Each privileged statement the writer must be refused, run inside a
+// transaction that is always rolled back, so the probe changes nothing even
+// when a statement is wrongly allowed.
+const PRIVILEGED_STATEMENTS: ReadonlyArray<readonly [string, string]> = [
+  ["CREATE", "CREATE TABLE writer_probe (id integer)"],
+  ["DROP", "DROP TABLE audit_records"],
+  ["DELETE", "DELETE FROM audit_records"],
+  ["TRUNCATE", "TRUNCATE audit_records"],
+];
+
+async function permittedFor(client: pg.Client): Promise<ReadonlyArray<string>> {
+  const permitted: string[] = [];
+  for (const [name, statement] of PRIVILEGED_STATEMENTS) {
+    await client.query("BEGIN");
+    try {
+      await client.query(statement);
+      permitted.push(name);
+    } catch (error) {
+      assert.equal((error as { code?: unknown }).code, "42501", `${name} failed for a reason other than privilege`);
+    } finally {
+      await client.query("ROLLBACK");
+    }
+  }
+  return permitted;
+}
+
+async function withMigratedDatabase(run: (database: TestDatabase) => Promise<void>): Promise<void> {
+  const database = await createTestDatabase();
+  try {
+    await migrateAsMigrator(database);
+    await run(database);
+  } finally {
+    await database.drop();
+  }
+}
+
+describe("database roles", { skip: POSTGRES_SKIP }, () => {
+  test("D1 the writer is refused CREATE, DROP, DELETE and TRUNCATE", () =>
+    withMigratedDatabase(async (database) => {
+      assert.deepEqual(await queryAs(database, WRITER_ROLE, permittedFor), []);
+    }));
+
+  test("D2 a planted DELETE grant is caught by the same probe (null control)", () =>
+    withMigratedDatabase(async (database) => {
+      await queryAs(database, MIGRATOR_ROLE, (client) =>
+        client.query(`GRANT DELETE ON audit_records TO ${WRITER_ROLE}`),
+      );
+      assert.deepEqual(await queryAs(database, WRITER_ROLE, permittedFor), ["DELETE"]);
+    }));
+
+  test("D3 as the writer, the port writes and reads, and its delete fails with no effect", () =>
+    withMigratedDatabase(async (database) => {
+      const storage = createPostgresStorage({ mode: "local", connectionString: database.urlAs(WRITER_ROLE) });
+      try {
+        const eventId = randomUUID();
+        const stored = {
+          eventId,
+          schemaVersion: SUPPORTED_CONTRACT_VERSIONS[0] ?? "2.1.0",
+          retentionClass: "operational_short" as const,
+          admittedAt: 1_000,
+          expiresAt: 2_000,
+          occurrenceKey: `{"event":{"id":"${eventId}"}}`,
+          body: `{"event":{"id":"${eventId}"}}`,
+        };
+        assert.deepEqual(await storage.put(SCOPE, stored), { kind: "written" });
+        assert.deepEqual(await storage.get(SCOPE, eventId), { kind: "found", record: stored });
+        assert.deepEqual(await storage.deleteExpired(SCOPE, 3_000), { kind: "failed" });
+        assert.deepEqual(await storage.get(SCOPE, eventId), { kind: "found", record: stored });
+      } finally {
+        await storage.close();
+      }
+    }));
+
+  test("D4 running the migration again keeps the data and the writer's grants", () =>
+    withMigratedDatabase(async (database) => {
+      await queryAs(database, MIGRATOR_ROLE, (client) =>
+        client.query(
+          "INSERT INTO audit_records VALUES ('tenant', 't', 'e', 'v', 'operational_short', 1, 2, 'k', 'b')",
+        ),
+      );
+      await queryAs(database, MIGRATOR_ROLE, (client) =>
+        client.query(`GRANT DELETE ON audit_records TO ${WRITER_ROLE}`),
+      );
+      await migrateAsMigrator(database);
+      const rows = await database.admin("SELECT count(*)::int AS count FROM audit_records");
+      assert.equal(rows.rows[0]?.count, 1);
+      assert.deepEqual(await queryAs(database, WRITER_ROLE, permittedFor), []);
+    }));
+
+  test("D5 the migration creates a missing writer role and grants it only SELECT and INSERT", () =>
+    withMigratedDatabase(async (database) => {
+      const writer = `collector_writer_${randomUUID().slice(0, 8)}`;
+      await migrateAsMigrator(database, writer);
+      const grants = await database.admin(
+        "SELECT privilege_type FROM information_schema.role_table_grants WHERE grantee = $1 AND table_name = 'audit_records' ORDER BY privilege_type",
+        [writer],
+      );
+      assert.deepEqual(
+        grants.rows.map((row: { privilege_type: string }) => row.privilege_type),
+        ["INSERT", "SELECT"],
+      );
+      await database.admin(`DROP OWNED BY ${writer}`);
+      await database.admin(`DROP ROLE ${writer}`);
+    }));
+
+  test("D6 a writer role name that is not a plain identifier is refused before any statement runs", () =>
+    withMigratedDatabase(async (database) => {
+      await assert.rejects(migrateAsMigrator(database, "collector_writer; DROP TABLE audit_records"), /writer role/);
+      const rows = await database.admin("SELECT to_regclass('public.audit_records') IS NOT NULL AS present");
+      assert.equal(rows.rows[0]?.present, true);
+    }));
+});
