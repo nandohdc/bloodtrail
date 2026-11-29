@@ -41,12 +41,21 @@
   proposal commit and the merge commit here.
   Proposal commit `74208eb`, merged in #989 as the merge commit `8d4e411`, with all nine required contexts,
   DeepScan, CodeScene and Codecov green, and `sonar` skipped (paused, #963).
-- [ ] 1.5 Record the owner's D12/D15 authorization on the tracking issue (`#973`), quoting the verbatim wording
+- [x] 1.5 Record the owner's D12/D15 authorization on the tracking issue (`#973`), quoting the verbatim wording
   selected on 2026-11-29 (`"Use this wording"`) and naming its session:
   - the CI push of the proven server image to the owner's private ECR repository (design D12);
   - one synthetic go-live smoke event from the business application into a synthetic tenant (design D15).
 
   Verify that the issue comment exists and that `proposal.md` links it.
+
+  Recorded on 2026-11-29 in https://github.com/nandohdc/bloodtrail/issues/973#issuecomment-7264611407, which
+  `proposal.md` links. Posted by Antigravity under the owner's selected option `"Antigravity posts them
+  (Recommended)"` (`2026-11-29T22:37:14Z`) in Claude Code session `fbc06a8f-dff5-40e6-b365-2567f93ccc26`. The
+  record quotes verbatim the D12/D15 authorization wording selected by the owner (`"Use this wording"`) at
+  `2026-11-29T22:31:45Z` in that same session:
+
+  > I authorize the CI push of the collector server image to my private ECR repository, and one synthetic go-live
+  > smoke event from the business application into a synthetic tenant.
 
 ## 2. Slice 1: asynchronous port, stored retention classes, PostgreSQL backend
 
