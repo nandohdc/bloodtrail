@@ -7,7 +7,8 @@
     "The collector library keeps zero runtime dependencies, its single SQLite backend, its outcome union and its authenticate-before-read and size-limit ordering.",
     "Stored records are kept for 30 days without breaking the ratified rule that a deployment may decline a retention class but never shorten one.",
     "Database login uses IAM tokens and client-enforced TLS, the endpoint is reachable only by backends inside the network, and no key or payload appears in a response, log or metric.",
-    "Required CI stays license-free and green for every slice, and the LocalStack emulation, which validates neither IAM tokens nor TLS, is never a required check."
+    "Required CI stays license-free and green for every slice, and the LocalStack emulation, which validates neither IAM tokens nor TLS, is never a required check.",
+    "The live image reaches the owner's private registry only after the local PoC has proven those exact bytes, with no long-lived cloud credential and the owner's approval on every push."
   ],
   "applicability": {
     "triggers_matched": [
@@ -70,20 +71,23 @@
     "packages/security-audit-sdk-node/scripts/check-evaluation-kit-receiver-controls.mjs",
     "sonar-project.properties",
     ".github/scripts/check-package-discovery.test.mjs",
-    "CONTEXT-MAP.md"
+    "CONTEXT-MAP.md",
+    "RELEASING.md",
+    ".github/workflows/live-poc-image.yml"
   ],
   "candidate_approaches": [
     {
       "id": "approach-server-workspace-over-async-port",
       "kind": "direct_implementation",
-      "summary": "Make the storage port and submit() asynchronous with a stream body read only after authentication, let a deployment declare the retention classes it stores, and put the HTTP endpoint, API-key authenticator, PostgreSQL backend with IAM login and client-enforced TLS, image and manifests in a new dependency-limited server workspace that answers with the Node binding's acknowledgment protocol.",
+      "summary": "Make the storage port and submit() asynchronous with a stream body read only after authentication, let a deployment declare the retention classes it stores, and put the HTTP endpoint, API-key authenticator, PostgreSQL backend with IAM login and client-enforced TLS, image and manifests in a new dependency-limited server workspace that answers with the Node binding's acknowledgment protocol, and push only the image the local PoC proved from a dispatch-only, owner-approved CI workflow.",
       "forces_addressed": [
         "The owner authorized on 2026-11-18 a local PoC on LocalStack and a live PoC on AWS in which one business application sends three real authentication events to the collector.",
         "A 2xx answer must mean a stored record, and the server must speak the acknowledgment protocol the Node binding's delivery handoff already classifies.",
         "The collector library keeps zero runtime dependencies, its single SQLite backend, its outcome union and its authenticate-before-read and size-limit ordering.",
         "Stored records are kept for 30 days without breaking the ratified rule that a deployment may decline a retention class but never shorten one.",
         "Database login uses IAM tokens and client-enforced TLS, the endpoint is reachable only by backends inside the network, and no key or payload appears in a response, log or metric.",
-        "Required CI stays license-free and green for every slice, and the LocalStack emulation, which validates neither IAM tokens nor TLS, is never a required check."
+        "Required CI stays license-free and green for every slice, and the LocalStack emulation, which validates neither IAM tokens nor TLS, is never a required check.",
+        "The live image reaches the owner's private registry only after the local PoC has proven those exact bytes, with no long-lived cloud credential and the owner's approval on every push."
       ]
     },
     {
@@ -181,7 +185,9 @@
     "implementation-content-free-operations",
     "implementation-declared-seventh-workspace",
     "implementation-license-free-required-ci",
-    "implementation-go-live-checklist"
+    "implementation-go-live-checklist",
+    "implementation-separate-database-roles",
+    "implementation-proven-image-push"
   ],
   "invariant_evidence": {
     "implementation-async-ingress-keeps-ordering": {
@@ -269,25 +275,41 @@
       "evidence_ids": [
         "the server README lists every go-live item from the server spec with its evidence, and SDK tarballs packed from a recorded commit install outside the repository and deliver a synthetic event to the local PoC as persisted"
       ]
+    },
+    "implementation-separate-database-roles": {
+      "task_ids": [
+        "2.6"
+      ],
+      "evidence_ids": [
+        "CI database tests show the writer user is refused CREATE, DROP, DELETE and TRUNCATE, and a planted DELETE grant makes that test fail"
+      ]
+    },
+    "implementation-proven-image-push": {
+      "task_ids": [
+        "4.7"
+      ],
+      "evidence_ids": [
+        "the image push workflow renders, no push, pull request, fork or Dependabot event reaches its push job, the push job is bound to the owner-approved live-poc environment and pushes only the archive the local PoC proved, and it is absent from branch protection's required contexts"
+      ]
     }
   },
   "security_sensitive": true,
   "security_justification": {
     "audit_integrity": "A 2xx answer is issued only after the storage port confirms the write, the server cannot start without storage, and duplicates are acknowledged only for an already stored identity.",
-    "authentication_or_authorization": "Senders authenticate with per-application API keys checked as SHA-256 hashes in constant time before any body byte is read, and the authorization is bounded to one application and three events.",
+    "authentication_or_authorization": "Senders authenticate with per-application API keys checked as SHA-256 hashes in constant time before any body byte is read, and the authorization is bounded to one application and three events; the migration and the server log in as separate database users, and the server's user may only read and insert.",
     "authority_provenance": "The sender identity is the configured application name, never a caller claim, and authentication identifies a sender without promoting trust in the event content.",
     "concurrency": "Two replicas share one PostgreSQL store, and concurrent writes of one identity resolve through the primary key to one record, one persisted and one duplicate outcome.",
-    "confidentiality": "Real login events are personal data at rest in an encrypted RDS instance, reachable only inside the VPC, and no key, payload, sender or tenant appears in any response, log or metric.",
+    "confidentiality": "Real login events are personal data at rest in an encrypted RDS instance, reachable only inside the VPC, and no key, payload, sender or tenant appears in any response, log or metric, and the repository carries placeholders instead of deployment identifiers.",
     "cryptography": "TLS to the database verifies the RDS certificate authority and host name, IAM tokens replace passwords, and API keys are compared as SHA-256 hashes with timingSafeEqual.",
     "error_disclosure": "Responses and logs carry only fixed outcome codes, statuses and latency, never request content, keys, sender or tenant identities.",
-    "external_security_integration": "The change adds AWS EKS, RDS, IAM and KMS for the live PoC and LocalStack for the local PoC, and no exporter, SIEM, analytics or detection integration.",
+    "external_security_integration": "The change adds AWS EKS, RDS, IAM, KMS and ECR for the live PoC, LocalStack for the local PoC, and a dispatch-only CI push of the proven image through GitHub OIDC, and no exporter, SIEM, analytics or detection integration.",
     "fail_posture": "Missing storage or owners stops startup, an unverified database certificate refuses the connection, a refused or lost write is answered retryable, and every other rejection is permanent.",
     "lifecycle": "The ingress stage order is unchanged; submit() becomes asynchronous, reads a stream body only after authentication, and the server listens only after configuration checks pass.",
-    "mutation_ownership": "The collector library, a new server workspace and the repository topology and CI files are edited; the frozen contract and the SDK code are unchanged.",
+    "mutation_ownership": "The collector library, a new server workspace and the repository topology and CI files, and a new image push workflow, are edited; the frozen contract and the SDK code are unchanged.",
     "privacy_transformation": "No privacy transform or field policy changes; the three events carry operational_short as a recorded deviation from the catalog's security_standard retention.",
     "resource_retention": "Only operational_short records are stored, for 30 days; the deletion job is a go-live blocker tracked separately, and VACUUM and backup residue are recorded limits.",
     "retry_or_redelivery": "Producers retry through the Node binding's bounded retry, and the server acknowledges a stored identity's duplicate so that a retry after a lost response completes.",
-    "trust_boundary": "The HTTP endpoint is a new trust boundary for backend senders inside the VPC, with bodies bounded by the contract's event size limit and front ends never holding a key."
+    "trust_boundary": "The HTTP endpoint is a new trust boundary for backend senders inside the VPC, with bodies bounded by the contract's event size limit and front ends never holding a key; CI gains an OIDC trust to one private image repository, reachable only from an owner-approved dispatched run on main."
   },
   "ordering": {
     "proposal_baseline_commit": "9acf99507dfa936179714e250b62a4f413ff6acc"

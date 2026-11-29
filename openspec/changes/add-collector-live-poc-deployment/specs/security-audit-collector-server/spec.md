@@ -10,11 +10,11 @@ real authentication events.
 
 ### Requirement: The live PoC authorization is recorded and bounded
 
-The server SHALL be authorized only for a local PoC on emulated AWS with synthetic events, and a live PoC on one owner-provisioned AWS account receiving real `authentication.succeeded`, `authentication.failed` and `session.created` events from one business application. The authorization SHALL record the owner decision of 2026-11-18 and SHALL NOT authorize any other event, transport, exporter, SIEM integration, analytics, detection, publication, or sender.
+The server SHALL be authorized only for the scope the owner recorded on 2026-11-18, 2026-11-19 and 2026-11-22: a local PoC with synthetic events, a live PoC that receives three real authentication events and one synthetic go-live smoke event from one business application, and a CI push of its image to the owner's private registry. It SHALL authorize no other event, sender, transport, exporter, SIEM, analytics, detection, or publication.
 
 #### Scenario: The authorization names its scope
 - **WHEN** the change's authorization record is read
-- **THEN** it names the owner decision of 2026-11-18, the local PoC, the live PoC, the one business application, the three authentication events, their `operational_short` retention as a deliberate deviation from the catalog's `security_standard`, and nothing else
+- **THEN** it names the owner decisions of 2026-11-18, 2026-11-19 and 2026-11-22, the local PoC, the live PoC, the one business application, the three authentication events (`authentication.succeeded`, `authentication.failed` and `session.created`), their `operational_short` retention as a deliberate deviation from the catalog's `security_standard`, the one synthetic go-live smoke event from that application, the CI push of the proven server image to the owner's private registry, and nothing else
 
 #### Scenario: Out-of-scope integrations stay unauthorized
 - **WHEN** the server is inspected for an exporter, SIEM integration, analytics, detection, or publication path
@@ -37,6 +37,26 @@ A deployment SHALL NOT receive real events until every go-live item is recorded 
 #### Scenario: The checklist is part of the deployment record
 - **WHEN** the deployment documentation is read
 - **THEN** it lists every go-live item with the evidence that marks it met
+
+#### Scenario: The live image is the proven one
+- **WHEN** the live deployment's image reference is read before real traffic
+- **THEN** it is pinned by a digest that an owner-approved CI push recorded after the local PoC proved that image
+
+### Requirement: The go-live checklist also covers the platform, the analysis and a smoke event
+
+Before a deployment receives real events, the go-live checklist SHALL also require, each recorded as met: automated database backups kept for 1 day with no manual snapshot; database storage encrypted with the PoC's own KMS key; an internal load balancer with no public address; a Sonar analysis of the server workspace with no open vulnerability or security hotspot; and the go-live smoke event acknowledged `persisted`.
+
+#### Scenario: An unmet platform, analysis or smoke item blocks real traffic
+- **WHEN** any of these items is not recorded as met
+- **THEN** the live PoC is not opened to the business application
+
+#### Scenario: The smoke event is synthetic and comes first
+- **WHEN** the go-live smoke event is sent
+- **THEN** it comes from the business application under its own key, carries synthetic values only in a synthetic tenant, and is acknowledged `persisted` before any real event is sent
+
+#### Scenario: Evidence is gathered read-only and recorded by the owner
+- **WHEN** the go-live evidence tool runs against the live environment
+- **THEN** it only reads, prints the evidence for each item, and never records an item as met, which stays the owner's act
 
 ### Requirement: The ingress endpoint wraps the collector ingress without adding outcomes
 
@@ -142,6 +162,26 @@ The server SHALL log in to the database with short-lived IAM authentication toke
 - **WHEN** the database refuses a login token
 - **THEN** the backend reports `failed` for the write, and no record is acknowledged
 
+### Requirement: The server and its migration use separate database identities
+
+The schema migration SHALL run under its own workload identity and database user, which owns the schema. The server SHALL log in as a different database user that may read and insert records and SHALL NOT be able to create, alter, or drop schema objects, or delete or truncate records.
+
+#### Scenario: The server's user cannot change or remove data
+- **WHEN** the server's database user attempts DDL, `DELETE`, or `TRUNCATE`
+- **THEN** the database refuses it
+
+#### Scenario: Only the migration creates the schema
+- **WHEN** the schema is created for a deployment
+- **THEN** the migration's user creates it before the server rolls out, and the server's user owns no schema object
+
+### Requirement: The repository carries no deployment identifiers
+
+The committed live configuration SHALL contain placeholders instead of personal names, cloud account identifiers, regions, role or certificate identifiers, and network identifiers. The owner SHALL supply the real values outside the repository.
+
+#### Scenario: The committed live overlay names nothing real
+- **WHEN** the committed live overlay is rendered
+- **THEN** it renders with placeholder values only, and the deployment documentation explains how the owner supplies the real values outside the repository
+
 ### Requirement: The server enforces TLS to the database from its own side
 
 The server SHALL connect to the database over TLS and verify the server certificate and host name against the bundled RDS certificate authority. It SHALL refuse an unencrypted or unverified connection unless an explicitly local-only setting is present, and that setting SHALL be rejected when the live configuration is selected.
@@ -176,7 +216,7 @@ The server SHALL be packaged as one container image that runs as a non-root user
 
 ### Requirement: The local PoC runs the same manifests on emulated AWS
 
-A documented local command SHALL run the server's manifests against LocalStack-emulated EKS and RDS with synthetic events only. The documentation SHALL state that the emulator does not validate database IAM tokens or enforce TLS, so the local PoC proves the wiring and not those controls.
+A documented local command SHALL run the server's manifests with synthetic events only, against LocalStack-emulated RDS, ECR and IAM, on LocalStack-emulated EKS when the emulator's license includes it and on a local kind cluster otherwise. The documentation SHALL state that the emulator neither validates database IAM tokens nor verifies TLS, so the local PoC proves the wiring and not those controls.
 
 #### Scenario: Local PoC persists a synthetic event
 - **WHEN** the local command runs and a synthetic event is submitted with a configured API key
@@ -185,3 +225,15 @@ A documented local command SHALL run the server's manifests against LocalStack-e
 #### Scenario: Emulator limits are stated
 - **WHEN** the local PoC documentation is read
 - **THEN** it states that IAM token validation and TLS enforcement are not proven locally
+
+#### Scenario: Enforced denials carry two controls
+- **WHEN** the local command runs with IAM enforcement for a service the emulator enforces
+- **THEN** each principal is allowed its own action on its own resource, is denied a neighbouring resource, and the same denied call succeeds with enforcement off
+
+### Requirement: The IAM policy documents are linted in required CI
+
+Every IAM policy document the server's deployment carries SHALL grant its role only that role's action family on that role's resource, with no wildcard action or resource. A required check SHALL fail closed on any policy that does not.
+
+#### Scenario: A widened policy fails the required check
+- **WHEN** a policy document gains a wildcard action or resource, or an action outside its role's family
+- **THEN** the required manifest check fails, naming the policy

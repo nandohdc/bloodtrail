@@ -41,6 +41,12 @@
   proposal commit and the merge commit here.
   Proposal commit `74208eb`, merged in #989 as the merge commit `8d4e411`, with all nine required contexts,
   DeepScan, CodeScene and Codecov green, and `sonar` skipped (paused, #963).
+- [ ] 1.5 Record the owner's D12/D15 authorization on the tracking issue (`#973`), quoting the verbatim wording
+  selected on 2026-11-29 (`"Use this wording"`) and naming its session:
+  - the CI push of the proven server image to the owner's private ECR repository (design D12);
+  - one synthetic go-live smoke event from the business application into a synthetic tenant (design D15).
+
+  Verify that the issue comment exists and that `proposal.md` links it.
 
 ## 2. Slice 1: asynchronous port, stored retention classes, PostgreSQL backend
 
@@ -78,8 +84,9 @@
   - a deterministic mutation control that plants a forbidden dependency and a forbidden built-in;
   - enforced line and branch coverage thresholds.
 
-  Add it to `DECLARED_PACKAGES` and its test, the `Makefile` targets, the per-concern CI jobs, and
-  `sonar-project.properties`. Run `npm audit --omit=dev` on its lockfile. If anything is at or above the CI
+  Add it to `DECLARED_PACKAGES` and its test, the `Makefile` targets, the per-concern CI jobs,
+  `sonar-project.properties`, and the `RELEASING.md` version table. Bare `make` skips the PostgreSQL suites
+  with a "NOT run" notice, while `make governance-gates` and CI run them (design D8). Run `npm audit --omit=dev` on its lockfile. If anything is at or above the CI
   threshold, stop and report it for an owner decision; never add an override. Verify that:
   - `node .github/scripts/check-package-discovery.mjs` and its test pass with the server declared;
   - the mutation control fails the dependency and scope gates on its plants;
@@ -87,7 +94,9 @@
   - the coverage thresholds are enforced.
 - [ ] 2.6 Extract the storage-port conformance suite so it runs against both `SqliteStorage` and `PostgresStorage`,
   and implement `PostgresStorage` with the design D4 schema and result mapping. Verify that the suite passes against
-  a `postgres` service container in CI, and that a severed-connection test reports `indeterminate`.
+  a `postgres` service container in CI, and that a severed-connection test reports `indeterminate`. Create the
+  migrator and writer roles in the migration (design D4), and verify that the writer is refused `CREATE`,
+  `DROP`, `DELETE` and `TRUNCATE`, and that a planted `DELETE` grant makes that test fail.
 - [ ] 2.7 Add the database connection layer: IAM tokens through `@aws-sdk/rds-signer` with connection lifetime under
   15 minutes, `verify-full` TLS against the bundled RDS CA, and the `COLLECTOR_DB_MODE=local` switch. Verify with
   tests that an untrusted certificate is refused, that a token is requested once per new connection, and that
@@ -107,10 +116,10 @@
   - an oversized body is not buffered past the cap;
   - health discloses nothing;
   - the server never listens without storage.
-- [ ] 3.3 Add conformance tests that drive the D11 composition (`createHttpDeliveryHandoff` over
-  `createFetchHttpExchange` with `createBoundedDeliveryRetry`), as dev dependencies, against the real server over
-  `PostgresStorage` on the CI container. The tests send the three live PoC events built by the SDK core as
-  `operational_short`. Verify that:
+- [ ] 3.3 Add `deliverSyntheticEvent` (design D13), then conformance tests that use it to drive the D11 composition
+  (`createHttpDeliveryHandoff` over `createFetchHttpExchange` with `createBoundedDeliveryRetry`), as dev
+  dependencies, against the real server over `PostgresStorage` on the CI container. The tests send the three live
+  PoC events built by the SDK core as `operational_short`. Verify that:
   - a stored event and its retry are both `acknowledged`;
   - a storage failure is retryable;
   - every other rejection is permanent;
@@ -128,29 +137,54 @@
 - [ ] 4.1 Add the multi-stage Dockerfile (distroless Node 24, non-root, read-only root filesystem, RDS CA bundled)
   and the migrate entry point. Verify that the image builds, runs as non-root, and passes `/healthz`.
 - [ ] 4.2 Add the Kustomize `base` and the `overlays/local` and `overlays/live` overlays, as in design D8. Verify
-  that `kubectl kustomize` renders both overlays, and that the live overlay contains no database password and sets
-  2 replicas.
-- [ ] 4.3 Add a `make` target for the local PoC that starts LocalStack, creates RDS and EKS, applies
-  `overlays/local`, runs the migration Job, and submits a synthetic event. Verify that it reports `persisted`, and
-  that the documentation states the emulator does not validate IAM tokens or enforce TLS.
-- [ ] 4.4 Add the non-required `localstack` CI job, gated on `LOCALSTACK_AUTH_TOKEN` and running the 4.3 target.
-  Verify that it renders as a skip when the secret is absent, and that it is not in branch protection's required
-  set.
-- [ ] 4.5 Write the go-live checklist into the server README:
+  that `kubectl kustomize` renders both overlays, and that the live overlay contains no database password, sets
+  2 replicas, binds separate ServiceAccounts for the server and the migration `Job`, and carries placeholders
+  only (design D8). Also verify that `test:manifests` lints every policy in `deploy/iam/` against the role table
+  (design D14), and that a planted wildcard action fails it.
+- [ ] 4.3 Add a `make` target for the local PoC, as design D14 describes. It starts LocalStack with the pinned
+  configuration, creates RDS and a cluster (emulated EKS, or kind when the license lacks EKS), pushes the image
+  through emulated ECR, applies `overlays/local`, runs the migration Job, and delivers a synthetic event with
+  `deliverSyntheticEvent`. It also runs the enforced IAM checks with both controls, and prints diagnostics and
+  cleans up on every exit. Verify that:
+  - it reports `persisted` and reads the event back through the storage port;
+  - each enforced denial passes with its null control and its enforcement-off control;
+  - nothing it created is left behind unless `LOCAL_POC_KEEP=1`;
+  - the documentation states that the emulator neither validates IAM tokens nor verifies TLS.
+
+  The spike's findings are recorded in design D14 first.
+- [ ] 4.4 Add the non-required `localstack` CI job on a GitHub-hosted runner, gated on `LOCALSTACK_AUTH_TOKEN` and
+  running the 4.3 target without `DEBUG`. Verify that it renders as a skip when the secret is absent, that it is
+  not in branch protection's required set, and that it clears the emulator volume when it ends.
+- [ ] 4.5 Write the go-live checklist into the server README, naming each item's evidence:
   - the owner roles are named;
   - the deletion job has landed (separate issue);
   - an AWS check shows a wrong or expired token is refused;
   - `rds.force_ssl=1` is set;
-  - the backup retention is 1 day;
+  - automated backups are kept for 1 day, with no manual snapshot;
+  - database storage is encrypted with the PoC's KMS key;
+  - the load balancer is internal, with no public address;
+  - Sonar has analysed the server workspace with no open vulnerability or security hotspot;
   - the business application tags `operational_short`;
-  - the SDK tarball commit is recorded on the tracking issue.
+  - the SDK tarball commit is recorded on the tracking issue;
+  - the go-live smoke event (design D15) is acknowledged `persisted`.
 
-  Verify that every go-live item in the spec has a checklist line naming its evidence.
+  Add the read-only go-live evidence tool (design D15). Verify that every go-live item in the spec has a checklist
+  line naming its evidence, that the tool's AWS calls are read-only, and that it holds no identifiers.
 
 - [ ] 4.6 Document the producer integration in the server README: the D11 composition, the `operational_short`
-  override, and the `npm pack` commands for both SDK packages from a recorded commit. Verify that the packed
-  tarballs install into a scratch project outside the repository, and deliver a synthetic event to the local PoC
-  as `persisted`.
+  override, the go-live smoke event, and the `npm pack` commands for both SDK packages from a recorded commit.
+  Verify that the packed tarballs install into a scratch project outside the repository, and that
+  `deliverSyntheticEvent`, run against them, delivers a synthetic event to the local PoC as `persisted`.
+
+- [ ] 4.7 Add `.github/workflows/live-poc-image.yml` as design D12 describes: build once, prove the archive with
+  the 4.3 target, then push the same bytes from the `live-poc` environment. Verify that:
+  - the workflow renders;
+  - no push, pull request, fork or Dependabot event can reach the push job;
+  - the push job is bound to the `live-poc` environment and checks the digest before pushing;
+  - its only third-party action is pinned by full commit SHA;
+  - it is not among branch protection's required contexts.
+
+  The owner's first approved run records the pushed digest on the tracking issue.
 
 ## 5. Verification
 
@@ -163,4 +197,6 @@
 
 - Fold the delta specs into `openspec/specs/` in their own PR, then archive the change in a separate PR with a merge
   commit.
+- Codex reviews the pull requests for tasks 2.7, 3.1 to 3.4, 4.1, 4.2 and 4.7 (design D16). Each review is recorded
+  as an AI review, never as an approval. If Codex cannot run, the pull request says so.
 - The live PoC opens to real traffic only after every go-live checklist item is recorded as met.
