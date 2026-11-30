@@ -154,19 +154,16 @@ The earlier plan merged the mechanism with **T3 as first parent**. That merge ca
 landed in #572 under the signed Option A restoration authority.
 
 ```text
-main ──●──────────────[C_A]─────────────────────●──(M)──>   M = merge commit
-                          \                    /
-                           [R1]──…──[Rn]──────           R1…Rn = implementation on the eight paths
+main ──●─────────────────────────────────────────●──(M)──>   M = merge commit
+        \                                       /
+         [R1]──…──[Rn]──────────────────────────             R1…Rn = implementation on the eight paths
 ```
 
-- The owner's signed root `IMPLEMENT` authority lands first, through its own PR, as a dedicated one-path
-  commit $C_A$. That PR lands by merge commit with $C_A$ byte-identical: never squash, rebase-merge or rebase it,
-  because any rewrite replaces the owner's signature. If `main` moves before it merges, $C_A$ is rebuilt on the new
-  `main` and signed again.
-- The implementation branch is cut from the then-current `main`, after $C_A$, and lands by merge commit
-  (parent 1 = the `main` tip, parent 2 = the reviewed implementation head).
-- The exact-content review binds the implementation head. If `main` moves after the review, the head is
-  rebuilt and reviewed again; a review never carries silently onto a rebased head.
+- Task 1.6 (the owner's signed root `IMPLEMENT` authority commit $C_A$) and task 4.3 (the owner's exact-byte
+  review) are withdrawn (see "Owner decisions: no root authority, no task 4.3, and unsigned fold after S3"
+  below). The implementation branch is therefore cut directly from current `main`, with no preceding $C_A$
+  commit, and lands by merge commit (parent 1 = the `main` tip, parent 2 = the implementation head).
+- If `main` moves before merge, the implementation head is rebuilt on current `main` and re-verified.
 - T3 ancestry holds by construction and is asserted with
   `git merge-base --is-ancestor 1021b776331f9268578ea1fd21727521be353182 <head>`.
 - The merge introduces no hand resolution, and relative to its first parent it changes only the eight
@@ -261,10 +258,11 @@ implemented total is the re-derived number described above.
 2. **Bootstrap Proof**: Pre-R5 discovery scans authorizations within change directories. On `main` at
    `691aa69` this change has none: its `authorizations/` directory holds only the Option A restoration
    pointer, which grants nothing. Discovery loads it as a record, but it carries no `operation` or `status`, so no
-   selection counts it. The owner's signed root
-   `IMPLEMENT` authority is therefore the change's first record, evaluated at cardinality 1 under pre-R5
-   discovery. It omits `supersession`, so it is valid under both the current and the extended schema. This is
-   proven on the signed record itself before the implementation branch is cut.
+   selection counts it. Because task 1.6 is withdrawn, this change carries no `IMPLEMENT` authorization record of
+   its own, so discovery leaves its `change-governance` delta `PROPOSED_CANDIDATE_DELTA` (`authorized: false`)
+   through Phases M1–M3; pre-R5 discovery bootstrap compatibility is validated on existing root records (task 1.3).
+   When `#1004` (steps S1–S3) replaces signature checks with unsigned quote-and-link records, G6's unsigned
+   `FOLD` record must authorize the fold of this delta without requiring a prior `IMPLEMENT` record.
 
 ## Resolution of R4 Review Findings
 
@@ -285,7 +283,8 @@ Workstream F (#972) re-froze this plan against `main` at `691aa69`. The owner's 
 #972 and in the bound package. The ones that shape this design:
 
 - **What is implemented.** Implementation starts from the unratified 2026-09 bytes as proven on current `main`,
-  plus a fixed list of corrections, and the owner reviews every byte:
+  plus a fixed list of corrections (the 2026-11-22 plan also required the owner to review every byte, task 4.3;
+  that review is withdrawn in G1, see the section below):
   - **C1:** wire attribution and intervals into production scope evaluation;
   - **C2:** implement `SEQ-T004`;
   - **C3:** keep the one-to-one fixture pairing;
@@ -297,39 +296,63 @@ Workstream F (#972) re-froze this plan against `main` at `691aa69`. The owner's 
 - **Perimeter.** Exactly the eight locked paths. A ninth path needs a prior planning commit that amends
   `owned_paths` and this text.
 - **Topology.** As described in "Integration Topology" above.
-- **Authority.** The owner's signed root `IMPLEMENT` authority lands as its own dedicated one-path commit,
-  by merge commit and never rewritten. It is scoped to the eight paths and this change directory, and it
-  withholds `MERGE`, `FOLD`, `ACTIVATE`, `RELEASE` and `ARCHIVE`. For discovery to authorize this change's
-  delta, the record also binds:
-  - `authorized_capabilities` and `authorized_delta_objects` for `change-governance`, naming the delta object
-    in force when it is signed;
-  - the base, proposal and change-subtree identities.
-
-  Before the owner signs, a dry run must show this change's delta authorized and the normative stages as recorded.
-  The merge-gate verifier is extended to check these bindings before the authority PR is gated.
+- **Authority (withdrawn in G1; see the section below).** The 2026-11-22 plan required the owner's signed
+  root `IMPLEMENT` authority as its own dedicated one-path commit. Under the 2026-11-24 and 2026-11-29 owner
+  decisions quoted below, task 1.6 and task 4.3 are withdrawn and the signed-`FOLD` requirement is removed in
+  a separate signature-removal change (`#1004`); `PLAN.md` (steps G5, S1–S3, and G6) sequences F's unsigned
+  `FOLD` after step S3.
 - **Merge gate.** Authority is procedural. Every F pull request passes an assurance-side verifier, kept with the
   bound package, before it merges. On a fresh clone of the tested head, the verifier checks:
   - the exact path set and blobs;
   - per-commit containment;
   - T3 ancestry;
   - the trusted pre-implementation normative checker stages;
-  - the owner's commit signature, for the authority step;
+  - the owner's commit signature, for the authority step (when applicable; withdrawn in G1);
   - the mutation campaign, for the implementation.
 
   This holds until the masked normative CI step (#570) is fixed.
+
+## Owner decisions: no root authority, no task 4.3, and signature removal (2026-11-24 and 2026-11-29)
+
+Recorded on `#972` in https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899 (posted by
+Antigravity under the owner's selected option `"Antigravity posts them (Recommended)"` at `2026-11-29T22:37:14Z`
+in Claude Code session `fbc06a8f-dff5-40e6-b365-2567f93ccc26`):
+
+1. **Withdrawing task 1.6 (no signed root `IMPLEMENT` authority).** From Claude Code session
+   `70d3b586-7068-440c-a8cb-0fc12d492ac9` on 2026-11-24:
+   - `2026-11-24T14:04:52Z`, **typed** verbatim: `"Bypass the signature"`
+   - `2026-11-24T14:05:47Z`, **typed** verbatim: `"Drop the authority step"`
+
+   Task 1.6 is withdrawn; nothing is added under `authorizations/`, and implementation lands under the
+   merge-gate verifier and CI.
+2. **Withdrawing task 4.3 (owner exact-byte review).** From Claude Code session
+   `fbc06a8f-dff5-40e6-b365-2567f93ccc26` on 2026-11-29:
+   - `2026-11-29T22:36:22Z`, **selected** verbatim (`"F task 4.3, the owner's exact-byte review"`): `"Drop it in G1 (Recommended)"`
+3. **Removing the signed-`FOLD` requirement and all signature checks in a separate change (`#1004`).** From Claude Code session `fbc06a8f-dff5-40e6-b365-2567f93ccc26` on 2026-11-29:
+   - `2026-11-29T22:29:00Z`, **typed** verbatim: `"this sign thing is so stupid because only me are coding"`
+   - `2026-11-29T22:30:05Z`, **selected** verbatim (`"How the signed FOLD for workstream F happens"`): `"Remove the requirement"`
+   - `2026-11-29T22:31:45Z`, **selected** verbatim (`"Scope of the signature removal"`): `"All signature checks (Recommended)"`
+   - `2026-11-29T22:31:45Z`, **selected** verbatim (`"Where the removal lands"`): `"Own change, after F lands (Recommended)"`
+
+   `PLAN.md` (steps G1, G5, S1–S3, and G6) sequences this after Phase M3 integrates F's implementation: `#1004`
+   proposes, implements, and folds the removal of every signature check (replacing signatures with verbatim
+   owner quotes and links), and workstream F then folds with an unsigned `FOLD` record in G6 and archives
+   separately.
 
 ## Migration & Rollout Plan
 
 1. **Phase R5 (done, 2026-09)**: The R5 planning evidence package and OpenSpec change proposal were frozen. No
    mechanism was authorized.
-2. **Re-freeze (this revision)**: Re-freeze against current `main`, record the owner's decisions, and rebind
-   this change to the re-frozen package.
-3. **Phase A (Authority)**: The owner's signed root `IMPLEMENT` authority lands as a dedicated one-path commit
-   through its own PR, verified by the merge gate.
+2. **Re-freeze (done, #998) & G1 planning revision (this revision)**: Re-frozen against `main`, then revised in
+   G1 to withdraw Phase A (task 1.6) and task 4.3 and record the signature-removal plan (with `PLAN.md`
+   sequencing F's unsigned fold after step S3 of `#1004`).
+3. **Phase A (Authority) — withdrawn (task 1.6)**: Dropped per the owner's 2026-11-24 decision.
 4. **Phase M1 (Mechanism Implementation)**: Implement the eight locked paths with corrections C1–C4 on a branch
-   cut from `main` after $C_A$.
-5. **Phase M2 (Verification & Review)**: Run the full test loop, strict OpenSpec validation and the re-derived
-   mutation campaign, then obtain the exact-byte review of the implementation head.
+   cut directly from current `main`.
+5. **Phase M2 (Verification)**: Run the full test loop, strict OpenSpec validation, and the re-derived mutation
+   campaign (task 4.3 owner exact-byte review is withdrawn).
 6. **Phase M3 (Integration)**: Land by merge commit per "Integration Topology", and assert T3 ancestry.
+7. **Signature Removal (`#1004`, steps S1–S3) & Phase F (Unsigned Fold + Archive)**: Per `PLAN.md`, land `#1004`
+   through its fold step S3, then fold F with an unsigned `FOLD` record in G6 and archive separately.
 
 The former Phase M4 (a successor authorization for the post-T3 repair) is withdrawn: the repair landed in #572.

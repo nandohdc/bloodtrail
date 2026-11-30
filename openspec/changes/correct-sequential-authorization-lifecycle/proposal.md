@@ -70,8 +70,19 @@ None.
   dedicated sequential authorization module, authorization discovery, governed-range scope
   evaluation, focused repository controls, mutation runner, negative control fixtures, and mutant
   fixtures. The sequential authorization module and the controls module are new against `main`.
-- The owner's signed root `IMPLEMENT` authority for this change lands first, as its own dedicated one-path
-  commit, before the implementation branch is cut.
+- **Withdrawn steps and unsigned fold.** Task 1.6 (the owner's signed root `IMPLEMENT` authority) is withdrawn
+  per the owner's 2026-11-24 typed words `"Bypass the signature"` (`2026-11-24T14:04:52Z`) and `"Drop the
+  authority step"` (`2026-11-24T14:05:47Z`, Claude Code session `70d3b586-7068-440c-a8cb-0fc12d492ac9`,
+  recorded at https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899); implementation lands
+  under the merge-gate verifier and CI. Task 4.3 (the owner's exact-byte review) is withdrawn per the owner's
+  selected option `"Drop it in G1 (Recommended)"` (`2026-11-29T22:36:22Z`, Claude Code session
+  `fbc06a8f-dff5-40e6-b365-2567f93ccc26`). Under the owner's 2026-11-29 decisions in Claude Code session
+  `fbc06a8f-dff5-40e6-b365-2567f93ccc26` — typed `"this sign thing is so stupid because only me are coding"`
+  (`22:29:00Z`) and selected `"Remove the requirement"` (`22:30:05Z`), `"All signature checks (Recommended)"`
+  (`22:31:45Z`), and `"Own change, after F lands (Recommended)"` (`22:31:45Z`) — the signed-`FOLD` requirement
+  and all signature checks are removed in a separate change (`#1004`). `PLAN.md` (steps G1, G5, S1–S3, and G6)
+  sequences `#1004` after F's implementation integrates in G5 and folds F with an **unsigned `FOLD` record**
+  after step S3.
 - No CB-018 T3 object, contract source, generated contract artifact, pin, debt state, fold state,
   activation evidence, release metadata, CB-002 artifact, or CB-019 artifact is changed.
 - The post-T3 fixture repair has already landed, in #572, under the signed Option A restoration
