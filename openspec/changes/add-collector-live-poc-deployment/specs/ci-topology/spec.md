@@ -34,7 +34,7 @@ The CI package set SHALL be an explicit declared list, not filesystem discovery.
 
 ### Requirement: The LocalStack job is secret-gated and never required
 
-CI SHALL run a `localstack` job that deploys the collector server to LocalStack-emulated EKS and RDS with synthetic events, using the `LOCALSTACK_AUTH_TOKEN` CI Auth Token secret. It SHALL run on pushes to `main`, on manual dispatch, and on same-repository PRs that touch the server workspace. It SHALL NOT be a required context and SHALL render as a skip when the secret is unavailable.
+CI SHALL run a `localstack` job on a GitHub-hosted runner that runs the collector server's local PoC with synthetic events, using the `LOCALSTACK_AUTH_TOKEN` CI Auth Token secret. It SHALL run on pushes to `main`, on manual dispatch, and on same-repository PRs that touch the server workspace. It SHALL NOT be a required context and SHALL render as a skip when the secret is unavailable.
 
 #### Scenario: Untrusted PRs skip visibly
 - **WHEN** a fork or Dependabot PR triggers CI
@@ -43,3 +43,23 @@ CI SHALL run a `localstack` job that deploys the collector server to LocalStack-
 #### Scenario: The job is not required
 - **WHEN** branch protection's required contexts are read
 - **THEN** `localstack` is not among them, and the server's required coverage comes from the per-concern jobs against a plain PostgreSQL container
+
+### Requirement: The live PoC image push is dispatch-only, approved and never required
+
+CI SHALL push the collector server image to the owner's private registry only from a manually dispatched workflow on `main`, in a protected environment that requires the owner's approval on every run, using short-lived OIDC credentials limited to one repository. It SHALL push only the image bytes the local PoC proved in the same run, and it SHALL NOT be a required context.
+
+#### Scenario: Only a dispatched run on main can push
+- **WHEN** a push, pull request, fork, or Dependabot event triggers CI
+- **THEN** no job can reach the image push
+
+#### Scenario: Every push waits for the owner
+- **WHEN** a dispatched run reaches the push job
+- **THEN** it waits for the owner's approval in the protected environment before any credential is issued
+
+#### Scenario: Only the proven image is pushed
+- **WHEN** the push job runs
+- **THEN** it pushes the archive the local PoC exercised in the same run, after checking that its digest matches, and records the digest
+
+#### Scenario: The push is not required
+- **WHEN** branch protection's required contexts are read
+- **THEN** the image push workflow is not among them

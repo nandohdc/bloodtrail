@@ -25,6 +25,16 @@ covered:
 - owner roles (the owner holds all three);
 - the slice plan, and LocalStack for the local PoC.
 
+A second planning session with the owner on 2026-11-19 amended this design before any implementation commit.
+It added D12 (CI pushes the image the local PoC proved), D13 (the server's module and test seams) and D14 (the
+local PoC on LocalStack). It also refined D4 (separate database roles, PostgreSQL 17), D7 (key loading) and D8
+(two ServiceAccounts, a placeholder-only live overlay, PostgreSQL in the fast loop).
+
+A third session with the owner on 2026-11-22 stress-tested the plan against LocalStack's documentation, and the
+owner accepted every recommendation, still before any implementation commit. It refined D13 (one
+synthetic-delivery module) and D14 (EKS or kind, enforced IAM with two controls, a static policy lint), and added
+D15 (the go-live smoke event and the wider go-live checklist) and D16 (what stays outside this change).
+
 ## Goals / Non-Goals
 
 **Goals:**
@@ -119,6 +129,19 @@ PostgreSQL container).
 The schema is created by a Kubernetes `Job` that runs the server image's migrate entry point before the
 `Deployment` rolls out. Two replicas running DDL at startup could race on `CREATE TABLE IF NOT EXISTS`,
 which is why the replicas don't create it themselves.
+
+**Database roles.** The migration `Job` and the server log in as different IAM database users, each through
+its own ServiceAccount and IRSA role:
+- `collector_migrator` owns the table and runs the DDL;
+- `collector_writer` is granted `SELECT` and `INSERT` only, because the server never runs DDL and never calls
+  `deleteExpired`.
+
+The retention deletion job, a separate issue, gets its own role. Tests on the CI database prove that the writer
+is refused `CREATE`, `DROP`, `DELETE` and `TRUNCATE`, with a planted `DELETE` grant as the null control.
+
+**Version.** PostgreSQL 17 everywhere: the CI service container, the local test container, LocalStack's
+emulated RDS and the live RDS instance. With one major version, a conformance result in CI says something
+about live.
 
 ### D5. IAM database login with client-enforced TLS
 
@@ -228,7 +251,10 @@ must never sit behind this endpoint.
   sender identity.
 - **Where the raw key lives.** It goes to the business application only. The cluster never holds it,
   so reading the Secret doesn't leak a usable key.
-- **Rotation.** Add the new hash, roll the application, then remove the old one.
+- **Loading and rotation.** The server reads `keys.json` once, at startup. Rotating a key therefore restarts
+  the pods: add the new hash and run `kubectl rollout restart`, switch the application to the new key, then
+  remove the old hash and restart again. Two replicas and the `PodDisruptionBudget` keep each restart free
+  of downtime.
 
 ### D8. Packaging, manifests and CI
 
@@ -236,7 +262,7 @@ must never sit behind this endpoint.
   a read-only root filesystem and the RDS CA bundle copied in.
 - **Manifests.** A Kustomize `base`, with `overlays/local` (LocalStack) and `overlays/live`:
   - a `Deployment` with 2 replicas, a `PodDisruptionBudget`, a `Service` and an `Ingress`;
-  - a `ServiceAccount` with the IRSA annotation;
+  - two `ServiceAccount`s with IRSA annotations, one for the server and one for the migration `Job` (D4);
   - a `NetworkPolicy` restricting egress to RDS and DNS;
   - the migration `Job`.
 - **Required CI.** The server joins the existing per-concern jobs through the declared package list
@@ -249,11 +275,142 @@ must never sit behind this endpoint.
   and `@aws-sdk/rds-signer`. `sonar-project.properties` gains the server's sources, tests, tsconfig
   and coverage report, because the quality gate analyses every declared package.
 - **The `localstack` job.**
-  - Uses `LOCALSTACK_AUTH_TOKEN`. It starts LocalStack, creates RDS and EKS, applies `overlays/local`,
-    and submits synthetic events.
+  - Uses `LOCALSTACK_AUTH_TOKEN` and runs the local PoC (D14) with synthetic events.
   - Is never required, and its `if:` renders a skip when the secret is absent.
-  - Runs on the declared runner label, and cleans its Docker volumes on exit, given earlier
-    out-of-disk failures from Docker volume leaks on the kind runners.
+  - Runs on a GitHub-hosted runner, never the declared self-hosted label, and cleans its Docker volumes
+    on exit, given earlier out-of-disk failures from Docker volume leaks on the kind runners.
+- **The live overlay holds placeholders only.** The repository is public, so `overlays/live` names no
+  person, AWS account, region, role or certificate ARN, or subnet. The owner applies it through a private
+  overlay, kept outside the repository, that uses it as its base. `test:manifests` renders both overlays
+  and asserts this section's properties against the placeholders.
+- **PostgreSQL in the fast loop.** The PostgreSQL suites read `COLLECTOR_TEST_PG_URL`. CI provides a
+  `postgres:17` service and fails closed when the URL is missing. `make governance-gates` starts a
+  throwaway container (`--rm`, data on tmpfs, so no anonymous volume is left behind) and removes it on exit.
+  Bare `make` skips these suites and prints a "NOT run" notice naming them.
+
+### D12. CI pushes only the image the local PoC proved
+
+The live image reaches the owner's private ECR repository from CI, through
+`.github/workflows/live-poc-image.yml`:
+1. **Build** the image once, and save it as a workflow artifact.
+2. **Prove** it: run the local PoC (D14) on that exact archive.
+3. **Push** it: load the same archive, check that its digest equals the proven one, and push it tagged with
+   the full commit SHA. The digest goes to the job summary, and the owner's private overlay pins the image
+   by digest.
+
+The push is fenced:
+- **Trigger.** `workflow_dispatch` from `main` only. No push, pull request, fork or Dependabot event can reach
+  the push job.
+- **Approval.** The push job runs in the protected GitHub Environment `live-poc`, which requires the owner's
+  approval on every run.
+- **Credentials.** GitHub OIDC to an IAM role whose trust policy accepts only this repository's `live-poc`
+  environment, and whose permissions allow pushing to one ECR repository with immutable tags and scan on
+  push. The role ARN and repository URI are environment secrets, so they never appear in the repository or
+  in logs.
+- **Third-party code.** The only third-party action in the job is `aws-actions/configure-aws-credentials`,
+  pinned by full commit SHA. ECR login uses the runner's own AWS CLI.
+- **Not required.** The workflow is never a required context.
+
+This is not publication: the image goes to one private repository in the owner's account, and no package goes
+to any registry.
+
+*Alternative rejected:* the owner building and pushing the image by hand from a recorded commit. The owner chose
+CI, so that the pushed bytes are exactly the bytes the local PoC exercised.
+
+### D13. Module and test seams in the server workspace
+
+- **Two deep modules.**
+  - `createPostgresStorage(config, { signer })` returns the storage port plus `close()`. The pool, IAM
+    tokens, TLS and connection lifetime stay internal, and the signer is the only injected dependency.
+  - `startCollectorServer(config, { storage, log })` returns `{ address, close() }`.
+  - A pure `loadConfig(env, files)` returns a result and never exits. `main.ts` is the only code that exits.
+- **One synthetic-delivery module.** A dev-only `deliverSyntheticEvent({ endpoint, apiKey, tenant })` builds
+  one synthetic event with the SDK core as `operational_short`, delivers it through the Node binding's
+  handoff, fetch exchange and bounded retry, and returns the handoff's report. It imports both SDK packages by
+  package name, so three callers share it: the server conformance tests (task 3.3), the local PoC (task 4.3)
+  and the tarball proof (task 4.6), which then exercises the same code against the packed packages.
+- **Tests live at five seams only:**
+  - the collector's `submit()`;
+  - the storage port, through one conformance suite over both backends;
+  - the server module, over a real socket, driven by the Node binding's public delivery handoff;
+  - the deployment artifacts: the rendered overlays, the image, the static IAM policy lint (required CI), the
+    local PoC and its enforced IAM checks;
+  - the gates, through mutation controls.
+
+  Stored records are checked through the port's `get`, never through SQL. The retention job's residue probe
+  (a separate issue) is the one agreed exception.
+- **Red proof.** Each slice is built in red-to-green cycles. Before its PR, the slice's new tests run against
+  the merge base's implementation, and the PR body records that every one of them fails there.
+
+### D14. The local PoC on LocalStack
+
+- **Pinned emulator.** `deploy/localstack/.lstk/config.toml` in the server workspace pins an exact LocalStack
+  image tag and a minimal service list. The `make` target drives it with `lstk --non-interactive --timeout`.
+- **What the emulator can and cannot show.** LocalStack's documentation (read 2026-11-22) says:
+  - RDS PostgreSQL 17 is supported, but IAM database tokens are accepted without validation;
+  - TLS is offered as `sslmode=require` only, with no `verify-ca` or `verify-full`;
+  - `rds.force_ssl` is accepted and not enforced.
+
+  The local PoC therefore runs the server in the D5 local database mode. The real IAM token, IRSA and verified
+  TLS meet for the first time on AWS, in the go-live smoke event (D15).
+- **Kubernetes: EKS or kind.** LocalStack emulates EKS only on its Ultimate tier. With that tier, the target
+  creates an emulated EKS cluster. Without it, the target runs a local kind cluster, and LocalStack keeps RDS,
+  ECR and IAM. Either way the image goes through emulated ECR. If kind cannot pull from it, the target loads
+  the identical digest with `kind load`. The spike records which path applies.
+- **Same path as live.** The migration `Job` and the server run under their own ServiceAccounts. The target
+  delivers one synthetic event with `deliverSyntheticEvent` (D13), then reads it back through
+  `PostgresStorage.get` in its scope.
+- **IAM, in two layers.**
+  - *Static lint, in required CI.* `test:manifests` checks every policy in `deploy/iam/` against the role
+    table (D4, D12): one action family per role, on that role's resource, with no wildcard action or
+    resource. A planted wildcard is its red proof.
+  - *Enforced on the emulator, in the `localstack` job.* With IAM enforcement on, the push principal pushes to
+    its own repository (null control) and is denied a second repository. The same denied push succeeds with
+    enforcement off, which shows that the policy, and not a missing resource, produced the denial. The writer
+    and migrator principals are denied RDS management calls. This covers only services the spike shows
+    LocalStack enforces. It is a check on an emulator, not proof on AWS. Trust policies stay documented unless
+    the spike shows IRSA emulated.
+- **Diagnostics.** On failure the target prints `lstk logs -v -n 200` filtered to request-status and error
+  lines, `lstk status`, the Kubernetes events, and the pod and `Job` logs. All are content-free by design.
+  `DEBUG` is never set in CI, because debug logs can echo request parameters into a world-readable log.
+- **Cleanup.** The target always deletes the cluster, stops the emulator and removes only its own labelled
+  volumes. In CI it also clears the emulator volume. `LOCAL_POC_KEEP=1` leaves the emulator running for
+  iteration. There are no snapshots or Cloud Pods, because EKS persistence is limited and Cloud Pods live on
+  LocalStack's servers. No emulator state leaves the machine.
+- **CI runner.** The `localstack` job runs on a GitHub-hosted runner (`ubuntu-latest`), never on a self-hosted
+  label, because it needs Docker and the repository is public.
+- **The spike** is a throwaway prototype, run before the manifests are written. It settles the license tier,
+  IRSA, which services IAM enforcement covers, the soft-mode flag, EKS creation time and memory,
+  pod-to-database networking, the ECR pull and RDS TLS behaviour. Its scripts live on a never-merged
+  `prototype/984-localstack-spike` branch, and its findings are recorded here.
+
+### D15. Go-live: a synthetic smoke event, and a wider checklist
+
+- **The smoke event.** Before any real event, the business application sends one synthetic event, under its
+  own key and into a synthetic tenant, and it must be acknowledged `persisted`. That is the first time the real
+  IAM token, IRSA, verified TLS, the internal load balancer and the NetworkPolicy work together, with no real
+  data at stake. The record expires with `operational_short` and is deleted by the retention job. The owner's
+  authorization names this event.
+- **The wider checklist.** It aligns with the tracking issue's acceptance criteria. It adds 1-day backups with no
+  manual snapshot, encryption with the PoC's KMS key, an internal load balancer with no public address, and a
+  Sonar analysis of the server workspace with no open vulnerability or security hotspot. The Sonar item makes
+  the SonarQube Cloud migration (#963) a go-live prerequisite.
+- **The evidence tool.** A read-only script in the server workspace that the owner runs against AWS. For each
+  item it runs the read-only check where one exists, such as `describe-db-instances`, the token-refusal
+  check and the Sonar project status. It asks the owner to confirm the rest, and prints an evidence block
+  for the tracking issue. It holds no identifiers and never records an item as met.
+
+### D16. What stays outside this change
+
+- **Live infrastructure.** The owner provisions AWS. The owner's Terraform lives in a private repository
+  outside this one, rehearsed against LocalStack. Its state is in an S3 bucket in the owner's account, and it
+  creates a dedicated EKS cluster. Nothing in this repository depends on it.
+- **No Cloudflare.** No Cloudflare product holds infrastructure state, spike output, evidence or emulator
+  state, which extends the data-path exclusion in the risks below.
+- **Review.** Codex reviews the security-relevant pull requests (tasks 2.7, 3.1 to 3.4, 4.1, 4.2 and 4.7). Each
+  review is recorded as an AI review, never an approval, and merging stays the owner's.
+- **The retention job (#987)** is proposed as its own change while slice 3 is in review. It is implemented
+  only after this change archives, so no server file is owned by two active changes.
 
 ## Risks / Trade-offs
 
@@ -268,15 +425,18 @@ must never sit behind this endpoint.
 - **PostgreSQL keeps deleted rows on disk until VACUUM.** Old row versions and index entries survive a
   `DELETE`, so the SQLite `secure_delete` guarantee doesn't carry over. Mitigation: the deletion job
   (separate issue) runs `VACUUM` after each purge, and the gap is recorded in the server README.
-- **LocalStack doesn't validate IAM tokens or enforce TLS.** Mitigation: before real traffic, a go-live
-  check on AWS shows a wrong or expired token is refused, and `rds.force_ssl=1` is set.
+- **LocalStack doesn't validate IAM tokens or verify TLS.** Mitigations: before real traffic, a go-live check
+  on AWS shows a wrong or expired token is refused, `rds.force_ssl=1` is set, and the synthetic smoke event
+  (D15) is `persisted` through the real path.
+- **The emulator's license may not include EKS.** Mitigation: the local PoC falls back to a kind cluster (D14).
 - **Traffic from the load balancer to the pod is unencrypted inside the VPC.** Mitigations: a
   NetworkPolicy and security groups limit who can reach the pod port. End-to-end TLS stays open for
   after the PoC.
 - **The legal basis for processing login data is outside this change.** By the owner's decision of
   2026-11-18, recording it isn't a go-live item, and nothing here establishes one.
 - **The demo reads data with SQL, outside the port's tenant scoping.** Mitigation: a dedicated
-  read-only IAM database role for the owner only. The port's no-cross-tenant guarantee covers the
+  read-only IAM database role for the owner only, reached through AWS Systems Manager port forwarding, so the
+  data never leaves AWS. The port's no-cross-tenant guarantee covers the
   collector, not a human holding that role.
 - **`submit()` becoming async breaks callers.** Mitigation: the callers are the collector's own tests,
   its package probe, and the Node binding's evaluation receiver with its receiver controls, all updated
@@ -287,6 +447,14 @@ must never sit behind this endpoint.
   an override.
 - **The LocalStack job uses CI credits on every run.** Mitigation: it runs on `main`, on manual
   dispatch, and on server-touching PRs only.
+
+- **CI holds a credential to the owner's AWS account.** Mitigations: dispatch-only runs, the owner's approval
+  on every run, an OIDC role limited to one ECR repository, one SHA-pinned third-party action, and pushing
+  only the proven image (D12).
+- **A third party in the data path.** Cloudflare was considered on 2026-11-19 and rejected for the ingress,
+  the database connection, the deletion schedule, copies and DNS, because each would add a processor of real
+  login data outside this authorization. The business backend runs in the PoC's VPC, or reaches it through
+  AWS-native peering or PrivateLink, and the endpoint's name lives in a private Route 53 zone.
 
 ## Migration Plan
 
