@@ -408,10 +408,11 @@ pushed bytes are exactly the bytes the local PoC exercised.
 - **No Cloudflare.** No Cloudflare product holds infrastructure state, spike output, evidence or emulator
   state, which extends the data-path exclusion in the risks below.
 - **Review.** Under the owner's 2026-11-29 decisions in Claude Code session
-  `fbc06a8f-dff5-40e6-b365-2567f93ccc26` — selected `"Drop Codex"` (22:35:17Z) and selected `"A different model
-  (Recommended)"` (22:35:17Z) — Claude Opus 5.5 (High) in Antigravity reviews each pull request in a separate
-  conversation. Each review is recorded as an AI review, never an approval, and merging stays the owner's
-  (selected `"You merge all (Recommended)"`, 22:29:00Z).
+  `fbc06a8f-dff5-40e6-b365-2567f93ccc26` — selected `"Drop Codex"` (22:35:17Z), selected `"A different model
+  (Recommended)"` (22:35:17Z), and selected `"Separate conversation (Recommended)"` (22:30:05Z) — each pull
+  request is reviewed by a different model in a separate conversation (Claude Opus 5.5 in the current plan).
+  Each review is recorded as an AI review, never an approval, and merging stays the owner's (selected `"You
+  merge all (Recommended)"`, 22:29:00Z).
 - **The retention job (#987)** is proposed as its own change while slice 3 is in review. It is implemented
   only after this change archives, so no server file is owned by two active changes.
 
