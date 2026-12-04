@@ -95,8 +95,9 @@
 
   Add it to `DECLARED_PACKAGES` and its test, the `Makefile` targets, the per-concern CI jobs,
   `sonar-project.properties`, and the `RELEASING.md` version table. Bare `make` skips the PostgreSQL suites
-  with a "NOT run" notice, while `make governance-gates` and CI run them (design D8). Run `npm audit --omit=dev` on its lockfile. If anything is at or above the CI
-  threshold, stop and report it for an owner decision; never add an override. Verify that:
+  with a "NOT run" notice, while `make governance-gates` and CI run them (design D8). Run
+  `npm audit --omit=dev` on its lockfile. If anything is at or above the CI threshold, stop and report it for
+  an owner decision; never add an override. Verify that:
   - `node .github/scripts/check-package-discovery.mjs` and its test pass with the server declared;
   - the mutation control fails the dependency and scope gates on its plants;
   - the packed install passes;
@@ -206,6 +207,7 @@
 
 - Fold the delta specs into `openspec/specs/` in their own PR, then archive the change in a separate PR with a merge
   commit.
-- Codex reviews the pull requests for tasks 2.7, 3.1 to 3.4, 4.1, 4.2 and 4.7 (design D16). Each review is recorded
-  as an AI review, never as an approval. If Codex cannot run, the pull request says so.
+- Claude Opus 5.5 (High) in Antigravity reviews each pull request in a separate conversation (design D16; Codex
+  dropped under selected `"Drop Codex"`, `2026-11-29T22:35:17Z`, Claude Code session
+  `fbc06a8f-dff5-40e6-b365-2567f93ccc26`). Each review is recorded as an AI review, never as an approval.
 - The live PoC opens to real traffic only after every go-live checklist item is recorded as met.
