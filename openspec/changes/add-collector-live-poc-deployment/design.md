@@ -25,15 +25,15 @@ covered:
 - owner roles (the owner holds all three);
 - the slice plan, and LocalStack for the local PoC.
 
-A second planning session with the owner on 2026-11-19 amended this design before any implementation commit.
-It added D12 (CI pushes the image the local PoC proved), D13 (the server's module and test seams) and D14 (the
-local PoC on LocalStack). It also refined D4 (separate database roles, PostgreSQL 17), D7 (key loading) and D8
-(two ServiceAccounts, a placeholder-only live overlay, PostgreSQL in the fast loop).
+A 2026-11-19 planning amendment revised this design before any implementation commit. It added D12 (CI pushes
+the image the local PoC proved), D13 (the server's module and test seams) and D14 (the local PoC on LocalStack).
+It also refined D4 (separate database roles, PostgreSQL 17), D7 (key loading) and D8 (two ServiceAccounts, a
+placeholder-only live overlay, PostgreSQL in the fast loop).
 
-A third session with the owner on 2026-11-22 stress-tested the plan against LocalStack's documentation, and the
-owner accepted every recommendation, still before any implementation commit. It refined D13 (one
-synthetic-delivery module) and D14 (EKS or kind, enforced IAM with two controls, a static policy lint), and added
-D15 (the go-live smoke event and the wider go-live checklist) and D16 (what stays outside this change).
+A 2026-11-22 planning amendment stress-tested the plan against LocalStack's documentation, still before any
+implementation commit. It refined D13 (one synthetic-delivery module) and D14 (EKS or kind, enforced IAM with
+two controls, a static policy lint), and added D15 (the go-live smoke event and the wider go-live checklist)
+and D16 (what stays outside this change).
 
 ## Goals / Non-Goals
 
@@ -314,8 +314,8 @@ The push is fenced:
 This is not publication: the image goes to one private repository in the owner's account, and no package goes
 to any registry.
 
-*Alternative rejected:* the owner building and pushing the image by hand from a recorded commit. The owner chose
-CI, so that the pushed bytes are exactly the bytes the local PoC exercised.
+*Alternative rejected:* building and pushing the image by hand from a recorded commit. CI is chosen so that the
+pushed bytes are exactly the bytes the local PoC exercised.
 
 ### D13. Module and test seams in the server workspace
 
@@ -407,8 +407,12 @@ CI, so that the pushed bytes are exactly the bytes the local PoC exercised.
   creates a dedicated EKS cluster. Nothing in this repository depends on it.
 - **No Cloudflare.** No Cloudflare product holds infrastructure state, spike output, evidence or emulator
   state, which extends the data-path exclusion in the risks below.
-- **Review.** Codex reviews the security-relevant pull requests (tasks 2.7, 3.1 to 3.4, 4.1, 4.2 and 4.7). Each
-  review is recorded as an AI review, never an approval, and merging stays the owner's.
+- **Review.** Under the owner's 2026-11-29 decisions in Claude Code session
+  `fbc06a8f-dff5-40e6-b365-2567f93ccc26` — selected `"Drop Codex"` (22:35:17Z), selected `"A different model
+  (Recommended)"` (22:35:17Z), and selected `"Separate conversation (Recommended)"` (22:30:05Z) — each pull
+  request is reviewed by a different model in a separate conversation (Claude Opus 5.5 in the current plan).
+  Each review is recorded as an AI review, never an approval, and merging stays the owner's (selected `"You
+  merge all (Recommended)"`, 22:29:00Z).
 - **The retention job (#987)** is proposed as its own change while slice 3 is in review. It is implemented
   only after this change archives, so no server file is owned by two active changes.
 

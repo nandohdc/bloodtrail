@@ -10,11 +10,13 @@ file. A business application now needs to send it real authentication events in 
 proof of concept that processes real data and is therefore production as far as data protection is
 concerned, whatever it is called. First comes a **local PoC**: the same stack emulated on LocalStack
 with synthetic data. The owner authorized both on 2026-11-18, and Claude Code posted the record on the owner's
-behalf (https://github.com/nandohdc/bloodtrail/issues/973#issuecomment-7147593442). On 2026-11-19 the owner
-added the CI push of the proven server image to the owner's private registry, and on 2026-11-22 added one
-synthetic go-live smoke event from the business application and widened the go-live checklist. On
+behalf (https://github.com/nandohdc/bloodtrail/issues/973#issuecomment-7147593442). Subsequent planning
+amendments added the CI push of the proven server image to the owner's private registry (D12), one synthetic
+go-live smoke event from the business application (D15), and a wider go-live checklist. On
 2026-11-29T22:31:45Z in Claude Code session `fbc06a8f-dff5-40e6-b365-2567f93ccc26`, the owner selected
-`"Use this wording"` for the D12/D15 authorization text, posted by Antigravity
+`"Use this wording"` for the D12/D15 authorization text ("I authorize the CI push of the collector server
+image to my private ECR repository, and one synthetic go-live smoke event from the business application into
+a synthetic tenant."), posted by Antigravity
 (https://github.com/nandohdc/bloodtrail/issues/973#issuecomment-7264611407) under selected option
 `"Antigravity posts them (Recommended)"` (`2026-11-29T22:37:14Z`). This change records that authorization
 and the design, and it lifts the non-production boundary only for the parts it names.
@@ -129,7 +131,8 @@ and the design, and it lifts the non-production boundary only for the parts it n
 - **Infrastructure (outside the repository):** an EKS cluster and an RDS for PostgreSQL instance in
   one VPC, a KMS key, IAM roles for the server's and the migration's service accounts, a
   `LOCALSTACK_AUTH_TOKEN` repository secret, and, for image delivery, an ECR repository, a GitHub OIDC
-  provider with a push role, and a protected `live-poc` environment. The owner provisions these; the repository holds the manifests, not the accounts.
+  provider with a push role, and a protected `live-poc` environment. The owner provisions these; the
+  repository holds the manifests, not the accounts.
 - **Data protection:** real authentication events become personal data at rest in RDS for 30 days.
   RDS automated backups and snapshots hold copies beyond the collector's reach, so the design bounds
   their retention.
