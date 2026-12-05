@@ -13,10 +13,10 @@ re-frozen package set `a865a92bb46c68456adbc7616ff1a85cfac2338f706326515bfa54374
 
 - [x] 1.1 Complete and verify the 16 planning evidence artifacts, `artifact-manifest.json`, and dual-stack checksums.
 - [x] 1.2 Author the OpenSpec change delta artifacts (`.openspec.yaml`, `proposal.md`, `design.md`, `spec.md`, `tasks.md`, `assessment.json`).
-- [ ] 1.3 Validate pre-R5 discovery bootstrap compatibility on the owner-signed root record, and run OpenSpec validation: `openspec validate --all` passes and `openspec validate --all --strict` reports no ERROR-level issue (its long-requirement warnings fail strict mode on `main` today).
+- [ ] 1.3 Validate pre-R5 discovery bootstrap compatibility on the existing root records, with this change carrying no authorization record of its own, and run OpenSpec validation: `openspec validate --all` passes and `openspec validate --all --strict` reports no ERROR-level issue (its long-requirement warnings fail strict mode on `main` today).
 - [x] 1.4 Present the complete R5 Freeze Report for project owner exact-content review and halt for authorization. Superseded by 1.5: the R5 report itself was never reviewed; the owner decided on the re-frozen plan instead.
 - [x] 1.5 Re-freeze the plan against current `main`, record the owner's decisions of 2026-11-22 on #972, and rebind this change to the re-frozen package. The former group-5 tasks for a successor authorization, its dedicated commit and the post-T3 fixture repair are discharged: the repair landed in #572 under the signed Option A restoration authority.
-- [ ] 1.6 Land the owner's signed root `IMPLEMENT` authority for this change as a dedicated one-path commit through its own PR, after this planning revision and before the implementation branch is cut. The record binds `change-governance` in `authorized_capabilities` and `authorized_delta_objects`, together with the base, proposal and change-subtree identities. A dry run shows this change's delta authorized before the owner signs. The PR lands by merge commit with the signed commit unchanged (no squash, rebase-merge or rebase; if `main` moves first, rebuild and re-sign), and it passes the merge-gate verifier, extended to check those bindings.
+- [x] 1.6 Land the owner's signed root `IMPLEMENT` authority for this change as a dedicated one-path commit through its own PR. Withdrawn per the owner's typed words `"Bypass the signature"` (`2026-11-24T14:04:52Z`) and `"Drop the authority step"` (`2026-11-24T14:05:47Z`) in Claude Code session `70d3b586-7068-440c-a8cb-0fc12d492ac9`, recorded at https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899 (see `design.md`, "Owner decisions: no root authority, no task 4.3, and signature removal"). Nothing was added under `authorizations/`.
 
 ## 2. Implement Sequential Authorization Mechanism (Locked 8 Paths)
 
@@ -36,9 +36,11 @@ re-frozen package set `a865a92bb46c68456adbc7616ff1a85cfac2338f706326515bfa54374
 
 - [ ] 4.1 Run full governance test suites and OpenSpec validation against the mechanism implementation, plus a checker-level differential: the pre-implementation checker against the implemented checker over a fixed set of historical ranges (T3, the four Option A restoration PRs and current `main`), showing that no reading changes except those correction C1 intends.
 - [ ] 4.2 Execute the complete re-derived campaign of N ≥ 47 mutants, requiring `EXPECTED=N`, `APPLIED=N`, `KILLED=N`, `NOT_APPLIED=0`, `SURVIVED=0`, with `R3-T031`, `R3-T033` and `R3-T034` asserting N.
-- [ ] 4.3 Freeze mechanism commit and obtain project owner exact-byte review.
+- [x] 4.3 Freeze mechanism commit and obtain project owner exact-byte review. Withdrawn per the owner's selected option `"Drop it in G1 (Recommended)"` for `"F task 4.3, the owner's exact-byte review"` (`2026-11-29T22:36:22Z`, Claude Code session `fbc06a8f-dff5-40e6-b365-2567f93ccc26`, recorded at https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899).
 
 ## 5. Integration
 
-- [ ] 5.1 Land the implementation from a branch cut from current `main` through a merge commit, rebuilding and re-reviewing the head if `main` moves after the exact-content review, and assert `git merge-base --is-ancestor 1021b776331f9268578ea1fd21727521be353182` against the integrated head.
+- [ ] 5.1 Land the implementation from a branch cut from current `main` through a merge commit, rebuilding the head if `main` moves before merge, and assert `git merge-base --is-ancestor 1021b776331f9268578ea1fd21727521be353182` against the integrated head.
 - [ ] 5.2 Run the final verification suite and the merge-gate verifier on the integrated `main`, proving every gate passes.
+
+*Follow-on fold.* Under the owner's 2026-11-29 selected options in Claude Code session `fbc06a8f-dff5-40e6-b365-2567f93ccc26` — `"Remove the requirement"` (`22:30:05Z`), `"All signature checks (Recommended)"` (`22:31:45Z`), and `"Own change, after F lands (Recommended)"` (`22:31:45Z`, recorded at https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899) — the signed-`FOLD` requirement and all signature checks are removed in a separate change (`#1004`). `PLAN.md` (steps G5, S1–S3, and G6) sequences `#1004` after group 5 integrates and folds this change with an unsigned `FOLD` record after step S3.
