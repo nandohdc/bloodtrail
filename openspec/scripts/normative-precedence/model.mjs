@@ -17,6 +17,7 @@ import {
 import { transitionAllowed, validatePolicy } from "./policy-validation.mjs";
 import { validateActivation, validateCompatibilityTransition, validateReviewBinding } from "./binding-validation.mjs";
 import { authorizationCoversDelta, discoverAuthorizations } from "./authorization-discovery.mjs";
+import { classifyCommitOperation, evaluateCommitIntervals } from "./sequential-authorization.mjs";
 import { inspectFold } from "./fold-validation.mjs";
 import { selectCurrentPinSet } from "./pin-sets.mjs";
 import {
@@ -335,6 +336,7 @@ function governedChangeScope(repoRoot, policy, baseCommit) {
   const { discovered: discoveredAuthorization, authorization } = scopeAuthorization(repoRoot, policy, { evidenceRoot, active, baseCommit });
   const foldTargets = scopeFoldTargets(repoRoot, evidenceRoot);
   const recordPaths = [evidence.review_record_path, evidence.activation_record_path];
+  const basePatterns = [`${changeRoot}/**`, ...foldTargets, ...recordPaths];
   return {
     active,
     changeRoot,
@@ -342,8 +344,10 @@ function governedChangeScope(repoRoot, policy, baseCommit) {
     evidenceRoot,
     authorization,
     authorizationDiscovery: discoveredAuthorization,
+    authorizationChain: discoveredAuthorization.chain ?? (discoveredAuthorization.current ? [discoveredAuthorization.current] : []),
     recordPaths,
-    patterns: [`${changeRoot}/**`, ...(authorization?.paths ?? []), ...foldTargets, ...recordPaths]
+    basePatterns,
+    patterns: [...basePatterns, ...(authorization?.paths ?? [])]
   };
 }
 
@@ -409,19 +413,69 @@ function inGovernedScope(path, scope) {
   return scope.patterns.some((pattern) => authorizedPathMatches(path, pattern));
 }
 
-function applyScopeDiagnostics(changes, scope) {
+function commitChangedPaths(repoRoot, hash, mergeCommit = false) {
+  const args = mergeCommit
+    ? ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", "--no-renames", hash]
+    : ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "--root", hash];
+  const output = gitStdout(repoRoot, args);
+  return output ? output.split("\n").filter(Boolean) : [];
+}
+
+function commitEntriesInRange(repoRoot, baseCommit) {
+  if (!baseCommit) return [];
+  const regularHashes = (gitStdout(repoRoot, ["rev-list", "--reverse", "--no-merges", `${baseCommit}..HEAD`]) ?? "")
+    .split("\n").filter(Boolean);
+  const mergeHashes = (gitStdout(repoRoot, ["rev-list", "--reverse", "--merges", `${baseCommit}..HEAD`]) ?? "")
+    .split("\n").filter(Boolean);
+  const entries = regularHashes.map((hash) => ({ hash, changed_paths: commitChangedPaths(repoRoot, hash, false) }));
+  for (const hash of mergeHashes) {
+    const changed = commitChangedPaths(repoRoot, hash, true);
+    if (changed.length > 0) entries.push({ hash, changed_paths: changed });
+  }
+  return entries;
+}
+
+function scopedChainForIntervals(scope) {
+  const rawChain = scope.authorizationChain?.length > 0
+    ? scope.authorizationChain
+    : [{ introducing_commit: null, scope_paths: scope.authorization?.paths ?? [] }];
+  return rawChain.map((auth) => ({
+    ...auth,
+    scope_paths: [...(scope.basePatterns ?? []), ...(auth.scope_paths ?? [])]
+  }));
+}
+
+function applyScopeDiagnostics(changes, scope, { repoRoot, baseCommit }) {
   if (scope.authorization === null) {
     return [
       ...(scope.authorizationDiscovery?.diagnostics ?? []),
       diagnostic("apply-scope-unauthorized", scope.changeRoot, "the range changes an active governed change that has no apply authorization")
     ];
   }
-  return [
-    ...scope.authorization.diagnostics.map((message) => diagnostic("apply-authorization-invalid", scope.changeRoot, message)),
-    ...changes
-      .filter((path) => !inGovernedScope(path, scope))
-      .map((path) => diagnostic("apply-scope-exceeded", path, "changed path is outside the exact apply-authorized scope"))
-  ];
+  const authDiagnostics = scope.authorization.diagnostics.map((message) =>
+    diagnostic("apply-authorization-invalid", scope.changeRoot, message));
+  const commits = commitEntriesInRange(repoRoot, baseCommit);
+  if (commits.length === 0) {
+    return [
+      ...authDiagnostics,
+      ...changes
+        .filter((path) => !inGovernedScope(path, scope))
+        .map((path) => diagnostic("apply-scope-exceeded", path, "changed path is outside the exact apply-authorized scope"))
+    ];
+  }
+  const implementCommits = commits.filter((commit) => classifyCommitOperation(commit) !== "RESOLVE_DEBT");
+  const scopedChain = scopedChainForIntervals(scope);
+  const intervalDiagnostics = evaluateCommitIntervals(
+    implementCommits,
+    scopedChain[0],
+    scopedChain.length === 2 ? scopedChain[1] : null,
+    {
+      chain: scopedChain,
+      diagnosticCode: "apply-scope-exceeded",
+      isAncestor: (ancestor, descendant) => isAncestorCommit(repoRoot, ancestor, descendant)
+    }
+  );
+  return [...authDiagnostics, ...intervalDiagnostics];
 }
 
 function validateEvidenceTransitions(field, lifecycle, declared) {
@@ -981,9 +1035,9 @@ function governedEvidenceDisposition(context, scope, range) {
 }
 
 function inspectGovernedRange(context, scope, range) {
-  const { policy, stage, diagnostics, observations } = context;
+  const { repoRoot, policy, stage, baseCommit, diagnostics, observations } = context;
   if (range.rangeTouchesChange && !range.removal) {
-    diagnostics.push(...applyScopeDiagnostics(range.rangeChanges, scope));
+    diagnostics.push(...applyScopeDiagnostics(range.rangeChanges, scope, { repoRoot, baseCommit }));
   } else if (!range.rangeTouchesChange && stage === "merge") {
     observations.push(diagnostic("governed-change-out-of-range", scope.changeRoot, `the inspected range does not touch ${policy.change_id}; its merge-stage evidence requirements do not apply`));
   }

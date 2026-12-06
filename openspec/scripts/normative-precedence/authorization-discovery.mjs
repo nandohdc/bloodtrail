@@ -21,6 +21,10 @@ import {
   readJson,
 } from "./shared.mjs";
 import { validatePolicySchema } from "./policy-validation.mjs";
+import {
+  constructAuthorizationGraph,
+  resolveEffectiveAuthority
+} from "./sequential-authorization.mjs";
 
 function jsonAt(repoRoot, commit, path) {
   const value = gitStdout(repoRoot, ["show", `${commit}:${path}`]);
@@ -74,9 +78,9 @@ function changesOnlyItsOwnPath(changed, path) {
   return Array.isArray(changed) && changed.length === 1 && changed[0] === path;
 }
 
-function dedicatedRecordProblems(repoRoot, record) {
-  if (record.status !== "CURRENT") return [];
-  const changed = introducingCommitPaths(repoRoot, record.introducing_commit);
+export function dedicatedRecordProblems(repoRoot, record, changedPaths = null) {
+  if (record.status !== "CURRENT" && record.record_format !== "SCHEMA_JSON") return [];
+  const changed = changedPaths ?? introducingCommitPaths(repoRoot, record.introducing_commit);
   if (changesOnlyItsOwnPath(changed, record.path)) return [];
   return [diagnostic("authorization-record-not-dedicated", record.path, record.id)];
 }
@@ -198,16 +202,49 @@ function indexRecords(changeDir, repoRoot, policy) {
   };
 }
 
+export function validateBoundaryParent(repoRoot, record, parentList = null) {
+  if (record.supersession && !record.boundary_parent) {
+    return [diagnostic(
+      "authorization-parent-anchor-missing",
+      record.path,
+      `successor authorization "${record.id}" must declare a boundary_parent commit`
+    )];
+  }
+  if (!record.boundary_parent || !record.introducing_commit) return [];
+  const parents = parentList ?? (gitStdout(repoRoot, ["show", "-s", "--format=%P", record.introducing_commit]) ?? "")
+    .split(" ").filter(Boolean);
+  if (parents.length !== 1) {
+    return [diagnostic(
+      "authorization-parent-count-invalid",
+      record.path,
+      `expected exactly 1 parent for introducing commit, got ${parents.length}`
+    )];
+  }
+  if (parents[0] !== record.boundary_parent) {
+    return [diagnostic(
+      "authorization-parent-anchor-mismatch",
+      record.path,
+      `declared boundary_parent "${record.boundary_parent}" does not match sole parent "${parents[0] ?? "none"}"`
+    )];
+  }
+  return [];
+}
+
 function validateSchemaRecordHistory(repoRoot, record) {
   const diagnostics = [...(record.diagnostics ?? [])];
   if (!record.introducing_commit) {
     diagnostics.push(diagnostic("authorization-record-history-mismatch", record.path, record.id));
+  }
+  if (record.introducing_commit && record.object !== gitObjectAt(repoRoot, record.introducing_commit, record.path)) {
+    diagnostics.push(diagnostic("authorization-record-history-mismatch", record.path,
+      "authorization record bytes on disk differ from its introducing commit"));
   }
   if (record.introducing_commit && gitObjectAt(repoRoot, `${record.introducing_commit}^`, record.path) !== null) {
     diagnostics.push(diagnostic("authorization-record-history-mismatch", record.path,
       "current authorization record was modified after its first recording"));
   }
   diagnostics.push(...dedicatedRecordProblems(repoRoot, record));
+  diagnostics.push(...validateBoundaryParent(repoRoot, record));
   return { ...record, diagnostics };
 }
 
@@ -235,12 +272,61 @@ function selectionDiagnostics(records, allOperationRecords, { operation, changeI
   return [];
 }
 
-export function evaluateAuthorizationSet(records, operation, policy, { changeId = "change", archived = false } = {}) {
-  const operationRecords = records.filter((record) => record.operation === operation);
+const LEGACY_RECORD_FORMATS = Object.freeze(["LEGACY_MARKDOWN", "SIGNED_MARKDOWN_BOOTSTRAP"]);
+
+function indexContradictsDag(effective, indexCurrentId) {
+  if (!effective || !indexCurrentId) return false;
+  return effective.id !== indexCurrentId;
+}
+
+function isInactiveLegacyRecord(record, policy) {
+  return LEGACY_RECORD_FORMATS.includes(record.record_format) && !recordIsCurrent(record, policy);
+}
+
+function evaluateDagAuthorization(operationRecords, { changeId, operation, archived, policy, indexCurrentId, isAncestor }) {
+  if (archived && operationRecords.length > 0) {
+    return {
+      current: null,
+      chain: [],
+      diagnostics: [diagnostic("authorization-archive-only", changeId, `${operation} authorization belongs to an archived change`)]
+    };
+  }
+  const dagRecords = operationRecords.filter((record) => !isInactiveLegacyRecord(record, policy));
+  const provenanceErrors = dagRecords.flatMap((record) => record.diagnostics ?? []);
+  if (provenanceErrors.length > 0) {
+    return { current: null, chain: [], diagnostics: provenanceErrors };
+  }
+  const graph = constructAuthorizationGraph(dagRecords);
+  const resolved = resolveEffectiveAuthority(graph, { isAncestor });
+  if (resolved.diagnostics.length > 0) {
+    return { current: null, chain: [], diagnostics: resolved.diagnostics };
+  }
+  if (indexContradictsDag(resolved.effective, indexCurrentId)) {
+    return {
+      current: null,
+      chain: [],
+      diagnostics: [
+        diagnostic("authorization-index-contradiction", changeId, `Legacy index specifies "${indexCurrentId}" but DAG resolved to "${resolved.effective.id}"`)
+      ]
+    };
+  }
+  return { current: resolved.effective, chain: resolved.chain, diagnostics: [] };
+}
+
+function evaluateStandardAuthorization(records, operationRecords, { operation, policy, changeId, archived }) {
   const current = currentOperationRecords(records, operation, policy)
     .filter((record) => (record.diagnostics ?? []).length === 0);
   const diagnostics = selectionDiagnostics(current, operationRecords, { operation, changeId, archived, policy });
-  return { current: current.length === 1 && !archived ? current[0] : null, diagnostics };
+  const selected = current.length === 1 && !archived ? current[0] : null;
+  return { current: selected, chain: selected ? [selected] : [], diagnostics };
+}
+
+export function evaluateAuthorizationSet(records, operation, policy, { changeId = "change", archived = false, indexCurrentId = null, isAncestor = null } = {}) {
+  const operationRecords = records.filter((record) => record.operation === operation);
+  if (operationRecords.some((record) => Boolean(record.supersession))) {
+    return evaluateDagAuthorization(operationRecords, { changeId, operation, archived, policy, indexCurrentId, isAncestor });
+  }
+  return evaluateStandardAuthorization(records, operationRecords, { operation, policy, changeId, archived });
 }
 
 const SIGNED_RECORD_FORMATS = Object.freeze(["SIGNED_MARKDOWN_BOOTSTRAP", "SCHEMA_JSON"]);
@@ -297,15 +383,25 @@ export function discoverAuthorizations(changeDir, repoRoot, policy, { operation,
   const registry = loadTrustedAuthorityRegistry(repoRoot, policy, baseCommit);
   diagnostics.push(...registry.diagnostics);
   const evaluated = records.map((record) => {
-    if (!recordIsCurrent(record, policy)) return record;
+    const mustValidate = recordIsCurrent(record, policy)
+      || (record.record_format === "SCHEMA_JSON" && record.operation === operation);
+    if (!mustValidate) return record;
     const recordDiagnostics = currentRecordDiagnostics(record, repoRoot, registry.value);
     diagnostics.push(...recordDiagnostics);
     return { ...record, diagnostics: recordDiagnostics };
   });
   const archived = relative(repoRoot, changeDir).startsWith(`${policy.repository_evidence.archive_root}/`);
-  const selection = evaluateAuthorizationSet(evaluated, operation, policy, { changeId: basename(changeDir), archived });
-  diagnostics.push(...selection.diagnostics);
-  return { records: evaluated, current: selection.current, registry, diagnostics };
+  const selection = evaluateAuthorizationSet(evaluated, operation, policy, {
+    changeId: basename(changeDir),
+    archived,
+    isAncestor: (ancestor, descendant) => isAncestorCommit(repoRoot, ancestor, descendant)
+  });
+  const seen = new Set(diagnostics.map((d) => `${d.code}\0${d.path}\0${d.message}`));
+  for (const entry of selection.diagnostics) {
+    const key = `${entry.code}\0${entry.path}\0${entry.message}`;
+    if (!seen.has(key)) diagnostics.push(entry);
+  }
+  return { records: evaluated, current: selection.current, chain: selection.chain, registry, diagnostics };
 }
 
 export function authorizationCoversDelta(authorization, capabilityId, deltaObject) {

@@ -7,6 +7,7 @@ import { fileURLToPath } from "node:url";
 import test from "node:test";
 
 import "./normative-precedence-debt-retirement-controls.mjs";
+import "./normative-precedence-sequential-authorization-controls.mjs";
 
 import {
   authorizationCoversDelta,
