@@ -89,6 +89,14 @@ single selected backend.
   days, `security_standard` 365, `security_elevated` 7 × 365).
   `policy_governed` is declined with `COLLECTOR_RETENTION_CLASS_DECLINED`. These
   are non-production values, not a legal retention policy.
+- **Stored retention classes.** A deployment may set
+  `storage.storedRetentionClasses` to a non-empty subset of the three storable
+  classes. A record of any other class is declined with
+  `COLLECTOR_RETENTION_CLASS_DECLINED` before the port is called, so it is never
+  kept for a shorter time than its class states: a deployment may decline a
+  class, never shorten one. The durations stay the fixed constants above.
+  Leaving the option unset stores all three. An empty list, or a class outside
+  the three, makes construction throw `StorageConfigurationError`.
 - **Tenancy.** A record's scope is its own `tenant.scope` plus, for `tenant` and
   `cross_tenant`, its `effective_tenant_id`; a record whose scope cannot be
   resolved is declined with `COLLECTOR_STORAGE_SCOPE_UNRESOLVED`. Every port
@@ -114,6 +122,8 @@ const ingress = new CollectorIngress({
   storage: {
     port: storage,
     owners: { dataOwner: "…", retentionAuthority: "…", keyOwner: "…" },
+    // Optional: keep only 30-day records and decline every other class.
+    storedRetentionClasses: ["operational_short"],
   },
 });
 ```

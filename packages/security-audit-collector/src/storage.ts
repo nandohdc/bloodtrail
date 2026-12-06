@@ -65,6 +65,11 @@ export interface StorageOwners {
 export interface StorageConfiguration {
   readonly port: StoragePort;
   readonly owners: StorageOwners;
+  // The storable retention classes this deployment keeps (#977). Omitted, all
+  // three are stored. A record of any other class is declined before the port
+  // is reached and is never stored with a shorter retention: a deployment may
+  // decline a class, never shorten one.
+  readonly storedRetentionClasses?: readonly [StoredRetentionClass, ...StoredRetentionClass[]];
 }
 
 const DAY_MILLISECONDS = 86_400_000;
@@ -105,6 +110,26 @@ export function assertStorageOwners(owners: unknown): asserts owners is StorageO
       throw new StorageConfigurationError(`storage owner role ${role} must be named`);
     }
   }
+}
+
+// Resolves a deployment's declared retention classes. An empty declaration, or
+// any class outside the storable three, fails construction, so a misconfigured
+// deployment never starts storing a set it did not mean. A hole in a sparse
+// array counts as an unknown class. A repeated class is accepted and counted
+// once. The message names no declared value.
+export function storedRetentionClassesOf(declared: unknown): ReadonlySet<StoredRetentionClass> {
+  if (declared === undefined) {
+    return new Set(Object.keys(RETENTION_MILLISECONDS).filter(isStoredRetentionClass));
+  }
+  if (!Array.isArray(declared) || declared.length === 0) {
+    throw new StorageConfigurationError("storedRetentionClasses must name at least one storable retention class");
+  }
+  // Array.from turns holes into undefined, which `every` would otherwise skip.
+  const classes: ReadonlyArray<unknown> = Array.from(declared);
+  if (!classes.every(isStoredRetentionClass)) {
+    throw new StorageConfigurationError("storedRetentionClasses may name only storable retention classes");
+  }
+  return new Set(classes.filter(isStoredRetentionClass));
 }
 
 export function isStorageScope(value: unknown): value is StorageScope {

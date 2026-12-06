@@ -31,6 +31,8 @@ import {
   type StoragePort,
   type StorageScope,
   type StoredRecord,
+  type StoredRetentionClass,
+  storedRetentionClassesOf,
 } from "./storage.js";
 import { isSupportedVersion, schemaVersionOf } from "./version.js";
 
@@ -96,6 +98,19 @@ type Authentication =
 type ParsedBody =
   | { readonly kind: "parsed"; readonly value: unknown }
   | { readonly kind: "rejected"; readonly diagnostic: IngressDiagnostic };
+// The storage a deployment configured: its port, and the retention classes it
+// keeps (#977).
+interface ConfiguredStorage {
+  readonly port: StoragePort;
+  readonly storedClasses: ReadonlySet<StoredRetentionClass>;
+}
+interface PreparedRecordInput {
+  readonly value: unknown;
+  readonly identity: DeduplicationInput;
+  readonly body: string;
+  readonly admittedAt: number;
+  readonly storedClasses: ReadonlySet<StoredRetentionClass>;
+}
 type PreparedRecord =
   | { readonly kind: "prepared"; readonly scope: StorageScope; readonly record: StoredRecord }
   | { readonly kind: "rejected"; readonly diagnostic: IngressDiagnostic; readonly metric: MetricKey };
@@ -116,7 +131,7 @@ export class CollectorIngress {
   readonly #validate: ValidateFunction;
   readonly #deduplication: DeduplicationLedger;
   readonly #now: Now;
-  readonly #storage: StoragePort | null;
+  readonly #storage: ConfiguredStorage | null;
   readonly #metrics = new MetricsRecorder();
 
   constructor(options: IngressOptions) {
@@ -125,7 +140,7 @@ export class CollectorIngress {
     this.#validate = options.validate ?? validateStructural;
     this.#now = options.now ?? Date.now;
     this.#deduplication = new DeduplicationLedger(this.#now);
-    this.#storage = storagePortOf(options.storage);
+    this.#storage = configuredStorageOf(options.storage);
   }
 
   // Always a promise, with or without storage, so callers learn one interface
@@ -183,12 +198,23 @@ export class CollectorIngress {
   // port duplicate is the distinct duplicate outcome, acknowledged `persisted`
   // because the record is durable; every other outcome rejects and leaves
   // nothing behind, so a retry reaches the port again.
-  async #persist(port: StoragePort, value: unknown, identity: DeduplicationInput, body: string): Promise<IngressResult> {
-    const prepared = prepareRecord(value, identity, body, this.#now());
+  async #persist(
+    storage: ConfiguredStorage,
+    value: unknown,
+    identity: DeduplicationInput,
+    body: string,
+  ): Promise<IngressResult> {
+    const prepared = prepareRecord({
+      value,
+      identity,
+      body,
+      admittedAt: this.#now(),
+      storedClasses: storage.storedClasses,
+    });
     if (prepared.kind === "rejected") {
       return reject(prepared.diagnostic, this.#metrics, prepared.metric);
     }
-    const written = await putWithoutThrowing(port, prepared.scope, prepared.record);
+    const written = await putWithoutThrowing(storage.port, prepared.scope, prepared.record);
     if (written.kind === "written") {
       this.#metrics.increment("persisted");
       return { kind: "persisted", eventId: identity.eventId, senderIdentity: identity.senderIdentity };
@@ -293,28 +319,25 @@ function accept(parsed: unknown, senderIdentity: string): Admission {
   return { kind: "admitted", eventId: eventIdOf(parsed), senderIdentity };
 }
 
-function storagePortOf(storage: StorageConfiguration | undefined): StoragePort | null {
+function configuredStorageOf(storage: StorageConfiguration | undefined): ConfiguredStorage | null {
   if (storage === undefined) return null;
   assertStorageOwners(storage.owners);
-  return storage.port;
+  return { port: storage.port, storedClasses: storedRetentionClassesOf(storage.storedRetentionClasses) };
 }
 
 // Builds the stored record from an event the schema and version stages have
 // already validated, keeping the submitted bytes exactly as received.
 // Retention comes from the record's own retention class, and the scope from
-// its own tenancy; neither is supplied by the deployment.
-function prepareRecord(
-  value: unknown,
-  identity: DeduplicationInput,
-  body: string,
-  admittedAt: number,
-): PreparedRecord {
+// its own tenancy; neither is supplied by the deployment. The deployment only
+// declares which classes it keeps: any other is declined, never shortened.
+function prepareRecord(input: PreparedRecordInput): PreparedRecord {
+  const { value, identity, body, admittedAt, storedClasses } = input;
   const record = value as {
     readonly data?: { readonly retention_class?: unknown };
     readonly tenant?: { readonly scope?: unknown; readonly effective_tenant_id?: unknown };
   };
   const retentionClass = record.data?.retention_class;
-  if (!isStoredRetentionClass(retentionClass)) {
+  if (!isStoredRetentionClass(retentionClass) || !storedClasses.has(retentionClass)) {
     return {
       kind: "rejected",
       diagnostic: { code: DIAGNOSTIC_CODES.RETENTION_CLASS_DECLINED, category: "storage", path: "/data/retention_class" },

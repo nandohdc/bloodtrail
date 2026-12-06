@@ -90,14 +90,28 @@
   packages/security-audit-collector`, the `secure_delete` residue probe (`S12`), and `npm run validate --prefix
   packages/security-audit-sdk-node` (including the evaluation kit and receiver controls) pass. This box remains
   unchecked until #978 (P3) adds `AsyncIterable<Uint8Array>` body support.
-- [ ] 2.3 Add `storage.storedRetentionClasses`, with tests that:
+- [x] 2.3 Add `storage.storedRetentionClasses`, with tests that:
   - an undeclared class is declined with `COLLECTOR_RETENTION_CLASS_DECLINED` before the port is called;
   - an empty or unknown class fails construction;
   - leaving it unset stores all three classes.
 
   Verify that the tests fail before the change and pass after.
+
+  Completed in P2 (#977, commit `85fe6ece798b`): `StorageConfiguration.storedRetentionClasses` and
+  `storedRetentionClassesOf()` in `packages/security-audit-collector/src/storage.ts` and `src/ingress.ts`, with
+  validation choices recorded in `design.md` (D3). Tests `R1`–`R4` in
+  `packages/security-audit-collector/tests/storage.test.ts` cover undeclared-class rejection before the port is
+  called (`R1`), construction failure on empty/non-array/sparse/unknown declarations (`R2`), all three storable
+  classes when unset (`R3`), and unchanged `policy_governed` rejection (`R4`). Against merge base `origin/main`
+  (`be2faf0c8884`), `R1` and `R2` fail while `R3` and `R4` are null controls that pass by construction; all four
+  pass after the change.
 - [ ] 2.4 Update the collector README (async usage, stored classes) and `CONTEXT.md` (add **live PoC** and
   **local PoC**). Verify that the README examples type-check under `npm run build`.
+
+  P2 (#977) progress (commit `85fe6ece798b`): `packages/security-audit-collector/README.md` documents
+  `storage.storedRetentionClasses`, its interaction with the fixed candidate durations, and an updated Storage
+  example that type-checks against the built package. This box remains unchecked until #978 (P3) adds stream
+  usage to `README.md` and adds **live PoC** and **local PoC** to `CONTEXT.md`.
 - [ ] 2.5 Scaffold `packages/security-audit-collector-server`: a private, UNLICENSED, standalone `package.json` with
   the collector library by `file:` reference, `pg` and `@aws-sdk/rds-signer`, plus its dependency and scope gates.
   Give it the mandatory check set:

@@ -17,6 +17,7 @@ import {
   SyntheticFixtureAuthenticator,
   type IngressResult,
   type PutResult,
+  type StorageConfiguration,
   type StorageOwners,
   type StoragePort,
   type StorageScope,
@@ -76,12 +77,14 @@ function submit(ingress: CollectorIngress, text: string): Promise<IngressResult>
   return ingress.submit({ credentials: { credential: TOKEN }, body: text });
 }
 
-function persistingIngress(port: StoragePort, now: () => number = () => ADMITTED_AT): CollectorIngress {
-  return new CollectorIngress({
-    authenticator: new SyntheticFixtureAuthenticator([TOKEN]),
-    now,
-    storage: { port, owners: OWNERS },
-  });
+// `storedRetentionClasses` is untyped so tests can pass deliberately invalid declarations (#977).
+function persistingIngress(
+  port: StoragePort,
+  now: () => number = () => ADMITTED_AT,
+  storedRetentionClasses?: unknown,
+): CollectorIngress {
+  const storage = { port, owners: OWNERS, storedRetentionClasses } as unknown as StorageConfiguration;
+  return new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([TOKEN]), now, storage });
 }
 
 function memoryStorage(): SqliteStorage {
@@ -598,4 +601,87 @@ test("A5 — the SQLite backend answers every port operation with a promise", as
     { kind: "deleted", count: 0 },
   ]);
   storage.close();
+});
+
+// Stored retention classes (#977; add-collector-live-poc-deployment task 2.3). A deployment may declare the
+// storable classes it keeps; the durations stay package constants.
+function ingressStoring(port: StoragePort, storedRetentionClasses: unknown): CollectorIngress {
+  return persistingIngress(port, () => ADMITTED_AT, storedRetentionClasses);
+}
+
+function bodyWithRetention(retentionClass: string): string {
+  return body({ data: { classification: "internal", retention_class: retentionClass, field_policy_version: "2.1.0" } });
+}
+
+test("R1 — a record of an undeclared retention class is declined before the port is called, never shortened", async () => {
+  const port = scriptedPort({ kind: "written" });
+  const ingress = ingressStoring(port, ["operational_short"]);
+  assert.deepEqual(await submit(ingress, bodyWithRetention("security_standard")), {
+    kind: "rejected",
+    diagnostic: { code: DIAGNOSTIC_CODES.RETENTION_CLASS_DECLINED, category: "storage", path: "/data/retention_class" },
+  });
+  assert.equal(port.puts.length, 0, "the port is never called for an undeclared class");
+  assert.equal(ingress.metrics().rejectedRetentionDeclined, 1);
+
+  // Null control: the declared class is stored with its own fixed retention.
+  assert.equal((await submit(ingress, bodyWithRetention("operational_short"))).kind, "persisted");
+  assert.equal(port.puts.length, 1);
+  assert.equal(port.puts[0]?.expiresAt, ADMITTED_AT + RETENTION_MILLISECONDS.operational_short);
+});
+
+const FIXED_DECLARATION_ERRORS: ReadonlyArray<string> = [
+  "storedRetentionClasses must name at least one storable retention class",
+  "storedRetentionClasses may name only storable retention classes",
+];
+
+test("R2 — an empty or unknown declared retention class fails construction with a storage configuration error", () => {
+  // A hole in a sparse array must fail like an unknown class.
+  const sparse: unknown[] = new Array<unknown>(2);
+  sparse[1] = "operational_short";
+  const invalidDeclarations: ReadonlyArray<unknown> = [
+    [],
+    sparse,
+    new Array(1),
+    ["policy_governed"],
+    ["forever"],
+    ["operational_short", "forever"],
+    ["operational_short", 42],
+    "operational_short",
+    null,
+  ];
+  for (const declared of invalidDeclarations) {
+    assert.throws(
+      () => ingressStoring(scriptedPort({ kind: "written" }), declared),
+      (error: unknown) => {
+        assert.ok(error instanceof StorageConfigurationError, `declared ${JSON.stringify(declared)}`);
+        // A fixed message carries no declared value.
+        assert.ok(FIXED_DECLARATION_ERRORS.includes(error.message), `unexpected message: ${error.message}`);
+        return true;
+      },
+    );
+  }
+});
+
+test("R3 — with no declaration, every storable retention class is stored with its own fixed retention", async () => {
+  const storableClasses = Object.keys(RETENTION_MILLISECONDS) as ReadonlyArray<keyof typeof RETENTION_MILLISECONDS>;
+  assert.deepEqual([...storableClasses].sort(), ["operational_short", "security_elevated", "security_standard"]);
+  for (const declared of [undefined, [...storableClasses]]) {
+    for (const retentionClass of storableClasses) {
+      const port = scriptedPort({ kind: "written" });
+      const ingress = ingressStoring(port, declared);
+      assert.equal((await submit(ingress, bodyWithRetention(retentionClass))).kind, "persisted", retentionClass);
+      assert.equal(port.puts[0]?.expiresAt, ADMITTED_AT + RETENTION_MILLISECONDS[retentionClass]);
+    }
+  }
+});
+
+test("R4 — a declaration does not change how policy_governed is declined", async () => {
+  const port = scriptedPort({ kind: "written" });
+  const ingress = ingressStoring(port, ["operational_short", "security_standard"]);
+  assert.deepEqual(await submit(ingress, bodyWithRetention("policy_governed")), {
+    kind: "rejected",
+    diagnostic: { code: DIAGNOSTIC_CODES.RETENTION_CLASS_DECLINED, category: "storage", path: "/data/retention_class" },
+  });
+  assert.equal(port.puts.length, 0, "the port is never called");
+  assert.equal(ingress.metrics().rejectedRetentionDeclined, 1);
 });
