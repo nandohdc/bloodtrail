@@ -204,12 +204,17 @@ function checkRootCardinality(roots) {
   return [];
 }
 
+function isSelfSupersession(record, binding) {
+  if (binding.predecessor_id === record.id) return true;
+  return Boolean(binding.predecessor_path) && binding.predecessor_path === record.path;
+}
+
 function checkSupersessionValidity(record, recordsById) {
   if (!record.supersession) return [];
   const binding = record.supersession;
   const predId = binding.predecessor_id;
   const diagnostics = [];
-  if (predId === record.id || (binding.predecessor_path && binding.predecessor_path === record.path)) {
+  if (isSelfSupersession(record, binding)) {
     diagnostics.push(diagnostic("self-supersession", record.path, `Record "${record.id}" cannot supersede itself`));
   }
   if (!recordsById.has(predId)) {
