@@ -10,18 +10,41 @@ export const GOVERNED_OPERATIONS = Object.freeze([
   "RELEASE"
 ]);
 
+const REQUIRED_SUPERSESSION_FIELDS = Object.freeze([
+  "predecessor_id",
+  "predecessor_path",
+  "predecessor_blob_sha256",
+  "predecessor_commit",
+  "change_id",
+  "operation"
+]);
+
+function pathMatchesPrefix(path, prefix) {
+  return path === prefix || (prefix.endsWith("/") && path.startsWith(prefix));
+}
+
+export function authorizedPathMatches(path, declared) {
+  if (declared.endsWith("/**")) return path === declared.slice(0, -3) || path.startsWith(declared.slice(0, -2));
+  return pathMatchesPrefix(path, declared);
+}
+
+function hasCompleteSupersessionBinding(binding) {
+  if (!binding || typeof binding !== "object") return false;
+  return REQUIRED_SUPERSESSION_FIELDS.every((field) => typeof binding[field] === "string" && binding[field].length > 0);
+}
+
 function checkNamespaceAndOperation(record, predecessor, binding) {
   const diagnostics = [];
   if (binding.change_id !== record.change_id || binding.change_id !== predecessor.change_id) {
     diagnostics.push(diagnostic(
-      "authorization-change-namespace-mismatch",
+      "predecessor-binding-mismatch",
       record.path,
       `Change namespace mismatch: successor declares "${binding.change_id}", predecessor has "${predecessor.change_id}"`
     ));
   }
   if (binding.operation !== record.operation || binding.operation !== predecessor.operation) {
     diagnostics.push(diagnostic(
-      "authorization-operation-mismatch",
+      "predecessor-binding-mismatch",
       record.path,
       `Operation mismatch: successor declares "${binding.operation}", predecessor has "${predecessor.operation}"`
     ));
@@ -33,23 +56,23 @@ function checkPathBlobAndCommit(record, predecessor, binding) {
   const diagnostics = [];
   if (binding.predecessor_path !== predecessor.path) {
     diagnostics.push(diagnostic(
-      "authorization-predecessor-path-mismatch",
+      "predecessor-binding-mismatch",
       record.path,
       `Predecessor path mismatch: expected "${predecessor.path}", got "${binding.predecessor_path}"`
     ));
   }
-  if (predecessor.object && binding.predecessor_object !== predecessor.object) {
+  if (predecessor.blob_sha256 && binding.predecessor_blob_sha256 !== predecessor.blob_sha256) {
     diagnostics.push(diagnostic(
-      "authorization-predecessor-blob-mismatch",
+      "predecessor-binding-mismatch",
       record.path,
-      `Predecessor Git blob hash mismatch: expected "${predecessor.object}", got "${binding.predecessor_object}"`
+      `Predecessor blob SHA-256 mismatch: expected "${predecessor.blob_sha256}", got "${binding.predecessor_blob_sha256}"`
     ));
   }
-  if (predecessor.introducing_commit && binding.predecessor_introducing_commit !== predecessor.introducing_commit) {
+  if (predecessor.introducing_commit && binding.predecessor_commit !== predecessor.introducing_commit) {
     diagnostics.push(diagnostic(
-      "authorization-predecessor-commit-mismatch",
+      "predecessor-binding-mismatch",
       record.path,
-      `Predecessor introducing commit mismatch: expected "${predecessor.introducing_commit}", got "${binding.predecessor_introducing_commit}"`
+      `Predecessor introducing commit mismatch: expected "${predecessor.introducing_commit}", got "${binding.predecessor_commit}"`
     ));
   }
   return diagnostics;
@@ -63,14 +86,14 @@ function checkCommitAncestry(record, predecessor, isAncestor) {
   const succCommit = record.introducing_commit;
   if (succCommit && !isAncestor(predCommit, succCommit)) {
     diagnostics.push(diagnostic(
-      "authorization-predecessor-not-ancestor",
+      "predecessor-binding-mismatch",
       record.path,
       `Predecessor commit "${predCommit}" is not an ancestor of successor commit "${succCommit}"`
     ));
   }
   if (record.boundary_parent && !isAncestor(predCommit, record.boundary_parent)) {
     diagnostics.push(diagnostic(
-      "authorization-boundary-parent-not-descendant",
+      "boundary-anchor-mismatch",
       record.path,
       `Boundary parent "${record.boundary_parent}" is not a descendant of predecessor commit "${predCommit}"`
     ));
@@ -82,18 +105,23 @@ function checkCommitAncestry(record, predecessor, isAncestor) {
  * Validates supersession preconditions linking a successor record to its predecessor.
  */
 export function validatePredecessorBinding(record, recordsById, { isAncestor = null } = {}) {
-  if (!record.supersession) return [];
+  if (!Object.hasOwn(record, "supersession")) return [];
   const binding = record.supersession;
-
+  if (!hasCompleteSupersessionBinding(binding)) {
+    return [diagnostic(
+      "missing-supersession-binding",
+      record.path,
+      `Successor record "${record.id}" carries a null or incomplete supersession binding`
+    )];
+  }
   const predecessor = recordsById.get(binding.predecessor_id);
   if (!predecessor) {
     return [diagnostic(
-      "authorization-predecessor-missing",
+      "predecessor-binding-mismatch",
       record.path,
       `Predecessor record with ID "${binding.predecessor_id}" does not exist`
     )];
   }
-
   return [
     ...checkNamespaceAndOperation(record, predecessor, binding),
     ...checkPathBlobAndCommit(record, predecessor, binding),
@@ -117,8 +145,12 @@ function indexAuthorizationRecord(record, state) {
 }
 
 function linkAuthorizationRecord(record, state) {
-  if (record.supersession) {
+  if (record.supersession && typeof record.supersession.predecessor_id === "string") {
     recordPredecessorEdge(record, state.edges, state.parents);
+    return;
+  }
+  if (Object.hasOwn(record, "supersession")) {
+    state.malformedSuccessors.push(record);
     return;
   }
   state.roots.push(record);
@@ -132,11 +164,11 @@ export function constructAuthorizationGraph(records) {
     records,
     recordsById: new Map(),
     duplicateIds: [],
+    malformedSuccessors: [],
     roots: [],
     edges: new Map(),
     parents: new Map()
   };
-
   for (const record of records) indexAuthorizationRecord(record, state);
   for (const record of records) linkAuthorizationRecord(record, state);
   return state;
@@ -150,29 +182,38 @@ function checkDuplicateIds(duplicateIds) {
   ));
 }
 
+function checkMalformedSuccessors(malformedSuccessors) {
+  return (malformedSuccessors ?? []).map((record) => diagnostic(
+    "missing-supersession-binding",
+    record.path ?? "",
+    `Authorization record "${record.id}" carries a null or incomplete supersession binding`
+  ));
+}
+
 function checkRootCardinality(roots) {
   if (roots.length === 0) {
     return [diagnostic("authorization-no-root", "", "No root authorization found in lineage")];
   }
   if (roots.length > 1) {
-    return [diagnostic(
-      "authorization-multiple-roots",
-      "",
-      `Multiple root authorizations detected (${roots.map((r) => r.id).join(", ")})`
-    )];
+    const ids = roots.map((r) => r.id).join(", ");
+    return [
+      diagnostic("authorization-multiple-leaves", "", `Multiple root authorizations detected (${ids})`),
+      diagnostic("missing-supersession-binding", roots[1].path ?? "", `Subsequent authorization "${roots[1].id}" omits a supersession binding`)
+    ];
   }
   return [];
 }
 
 function checkSupersessionValidity(record, recordsById) {
   if (!record.supersession) return [];
-  const predId = record.supersession.predecessor_id;
+  const binding = record.supersession;
+  const predId = binding.predecessor_id;
   const diagnostics = [];
-  if (predId === record.id) {
-    diagnostics.push(diagnostic("authorization-self-supersession", record.path, `Record "${record.id}" cannot supersede itself`));
+  if (predId === record.id || (binding.predecessor_path && binding.predecessor_path === record.path)) {
+    diagnostics.push(diagnostic("self-supersession", record.path, `Record "${record.id}" cannot supersede itself`));
   }
   if (!recordsById.has(predId)) {
-    diagnostics.push(diagnostic("authorization-orphan-successor", record.path, `Record "${record.id}" supersedes non-existent predecessor "${predId}"`));
+    diagnostics.push(diagnostic("predecessor-binding-mismatch", record.path, `Record "${record.id}" supersedes non-existent predecessor "${predId}"`));
   }
   return diagnostics;
 }
@@ -186,9 +227,9 @@ function checkTopologyForks(edges) {
   for (const [predId, succIds] of edges.entries()) {
     if (succIds.length > 1) {
       diagnostics.push(diagnostic(
-        "authorization-topology-fork",
+        "authorization-multiple-leaves",
         predId,
-        `Predecessor "${predId}" has multiple successors: ${succIds.join(", ")}`
+        `Predecessor "${predId}" forks into multiple successors: ${succIds.join(", ")}`
       ));
     }
   }
@@ -203,26 +244,21 @@ function detectGraphCycles(records, edges) {
   function dfs(nodeId) {
     if (diagnostics.length > 0) return;
     if (visiting.has(nodeId)) {
-      diagnostics.push(diagnostic("authorization-cycle-detected", nodeId, `Cycle detected involving node "${nodeId}"`));
+      diagnostics.push(diagnostic("cyclic-supersession", nodeId, `Cycle detected involving node "${nodeId}"`));
       return;
     }
     if (visited.has(nodeId)) return;
 
     visiting.add(nodeId);
     const successors = edges.get(nodeId) ?? [];
-    for (const nextId of successors) {
-      dfs(nextId);
-    }
+    for (const nextId of successors) dfs(nextId);
     visiting.delete(nodeId);
     visited.add(nodeId);
   }
 
   for (const record of records) {
-    if (!visited.has(record.id)) {
-      dfs(record.id);
-    }
+    if (!visited.has(record.id)) dfs(record.id);
   }
-
   return diagnostics;
 }
 
@@ -232,6 +268,7 @@ function detectGraphCycles(records, edges) {
 export function validateGraphInvariants(graph) {
   return [
     ...checkDuplicateIds(graph.duplicateIds),
+    ...checkMalformedSuccessors(graph.malformedSuccessors),
     ...checkRootCardinality(graph.roots),
     ...checkDirectSupersessionInvariants(graph.records, graph.recordsById),
     ...checkTopologyForks(graph.edges),
@@ -240,7 +277,7 @@ export function validateGraphInvariants(graph) {
 }
 
 function findBindingError(records, recordsById, options) {
-  const successors = records.filter((record) => Boolean(record.supersession));
+  const successors = records.filter((record) => Object.hasOwn(record, "supersession"));
   for (const record of successors) {
     const bindingDiags = validatePredecessorBinding(record, recordsById, options);
     if (bindingDiags.length > 0) return bindingDiags;
@@ -254,22 +291,20 @@ function findRevocationError(records) {
   return [diagnostic("authorization-lineage-revoked", revoked.path, `Authorization lineage revoked at node "${revoked.id}"`)];
 }
 
-function findInactiveStatusError(records) {
-  const inactive = records.find((record) => record.status && record.status !== "CURRENT");
-  if (!inactive) return null;
+function findStatusMutationError(records) {
+  const mutated = records.find((record) => record.status && record.status !== "CURRENT");
+  if (!mutated) return null;
   return [diagnostic(
-    "authorization-status-invalid",
-    inactive.path ?? "",
-    `Authorization record "${inactive.id}" carries non-CURRENT status "${inactive.status}"`
+    "historical-status-mutation",
+    mutated.path ?? "",
+    `Authorization record "${mutated.id}" carries mutated non-CURRENT status "${mutated.status}"`
   )];
 }
 
 function resolveSingleLeaf(edges, recordsById) {
   const leaves = [];
   for (const [nodeId, succIds] of edges.entries()) {
-    if (succIds.length === 0) {
-      leaves.push(recordsById.get(nodeId));
-    }
+    if (succIds.length === 0) leaves.push(recordsById.get(nodeId));
   }
   if (leaves.length === 0) {
     return { leaf: null, diagnostic: diagnostic("authorization-no-leaf", "", "No active leaf found in authorization graph") };
@@ -277,7 +312,7 @@ function resolveSingleLeaf(edges, recordsById) {
   if (leaves.length > 1) {
     return {
       leaf: null,
-      diagnostic: diagnostic("authorization-leaf-multiple", "", `Multiple un-superseded leaves detected (${leaves.map((l) => l.id).join(", ")})`)
+      diagnostic: diagnostic("authorization-multiple-leaves", "", `Multiple un-superseded leaves detected (${leaves.map((l) => l.id).join(", ")})`)
     };
   }
   return { leaf: leaves[0], diagnostic: null };
@@ -339,9 +374,9 @@ export function resolveEffectiveAuthority(graph, { isAncestor = null } = {}) {
   if (revocationError) {
     return { effective: null, chain: [], diagnostics: revocationError };
   }
-  const inactiveError = findInactiveStatusError(graph.records);
-  if (inactiveError) {
-    return { effective: null, chain: [], diagnostics: inactiveError };
+  const statusError = findStatusMutationError(graph.records);
+  if (statusError) {
+    return { effective: null, chain: [], diagnostics: statusError };
   }
   const { leaf, diagnostic: leafDiag } = resolveSingleLeaf(graph.edges, graph.recordsById);
   if (leafDiag) {
@@ -367,47 +402,52 @@ export function classifyCommitOperation(commit) {
 
 function pathMatchesScope(path, scopePatterns) {
   if (!scopePatterns || scopePatterns.length === 0) return false;
-  return scopePatterns.some((pattern) => {
-    if (pattern.endsWith("/**")) {
-      const prefix = pattern.slice(0, -3);
-      return path === prefix || path.startsWith(`${prefix}/`);
-    }
-    if (pattern.endsWith("/*")) {
-      const prefix = pattern.slice(0, -2);
-      return path.startsWith(`${prefix}/`) && !path.slice(prefix.length + 1).includes("/");
-    }
-    if (pattern.endsWith("/")) {
-      return path.startsWith(pattern);
-    }
-    return path === pattern;
-  });
+  return scopePatterns.some((pattern) => authorizedPathMatches(path, pattern));
 }
 
-function checkCommitScope(entry, diagnosticCode, diagnostics) {
+function intervalViolationCode(kind, singleRootCode) {
+  if (kind === "root") return "retroactive-scope-violation";
+  if (kind === "successor") return "successor-scope-violation";
+  return singleRootCode;
+}
+
+function checkCommitScope(entry, singleRootCode, diagnostics) {
   const { commit, activeAuth, kind } = entry;
   const paths = commit.changed_paths || [];
   const unauthorized = paths.filter((path) => !pathMatchesScope(path, activeAuth.scope_paths));
+  const code = intervalViolationCode(kind, singleRootCode);
   for (const path of unauthorized) {
     const message = kind
       ? `Path "${path}" in ${kind} interval commit "${commit.hash}" not covered by ${kind} scope`
       : `Path "${path}" in commit "${commit.hash}" outside root authorization scope`;
-    diagnostics.push(diagnostic(diagnosticCode, path, message));
+    diagnostics.push(diagnostic(code, path, message));
   }
 }
 
 function intervalKindForIndex(index, chainLength) {
   if (chainLength <= 1) return null;
-  return index === 0 ? "root" : "successor";
+  return index === chainLength - 1 ? "successor" : "root";
 }
 
+function boundaryCommitForNextAuth(nextAuth) {
+  return nextAuth.boundary_parent ?? nextAuth.introducing_commit ?? null;
+}
+
+/**
+ * Maps a commit to its discrete half-open interval using set semantics:
+ *   Interval i (0 <= i < k-1): Ancestors(P_{i+1}) \ Ancestors(C_i)
+ *   Leaf interval (k-1):       Ancestors(HEAD) \ Ancestors(C_{k-1})
+ * A commit on a side branch forked before C_B and merged after C_B is NOT an ancestor of P_B,
+ * so it falls into Ancestors(HEAD) \ Ancestors(C_B) (the successor interval).
+ */
 function activeAuthorizationIndexByAncestry(commitHash, activeChain, isAncestor) {
-  for (let index = activeChain.length - 1; index >= 1; index -= 1) {
-    const intro = activeChain[index].introducing_commit;
-    if (intro && isAncestor(intro, commitHash)) {
+  for (let index = 0; index < activeChain.length - 1; index += 1) {
+    const boundary = boundaryCommitForNextAuth(activeChain[index + 1]);
+    if (boundary && isAncestor(commitHash, boundary)) {
       return index;
     }
   }
-  return 0;
+  return activeChain.length - 1;
 }
 
 function partitionCommitsByAncestry(commits, activeChain, isAncestor) {
