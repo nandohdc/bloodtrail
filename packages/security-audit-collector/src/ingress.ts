@@ -104,6 +104,13 @@ interface ConfiguredStorage {
   readonly port: StoragePort;
   readonly storedClasses: ReadonlySet<StoredRetentionClass>;
 }
+interface PreparedRecordInput {
+  readonly value: unknown;
+  readonly identity: DeduplicationInput;
+  readonly body: string;
+  readonly admittedAt: number;
+  readonly storedClasses: ReadonlySet<StoredRetentionClass>;
+}
 type PreparedRecord =
   | { readonly kind: "prepared"; readonly scope: StorageScope; readonly record: StoredRecord }
   | { readonly kind: "rejected"; readonly diagnostic: IngressDiagnostic; readonly metric: MetricKey };
@@ -197,7 +204,13 @@ export class CollectorIngress {
     identity: DeduplicationInput,
     body: string,
   ): Promise<IngressResult> {
-    const prepared = prepareRecord(value, identity, body, this.#now(), storage.storedClasses);
+    const prepared = prepareRecord({
+      value,
+      identity,
+      body,
+      admittedAt: this.#now(),
+      storedClasses: storage.storedClasses,
+    });
     if (prepared.kind === "rejected") {
       return reject(prepared.diagnostic, this.#metrics, prepared.metric);
     }
@@ -317,13 +330,8 @@ function configuredStorageOf(storage: StorageConfiguration | undefined): Configu
 // Retention comes from the record's own retention class, and the scope from
 // its own tenancy; neither is supplied by the deployment. The deployment only
 // declares which classes it keeps: any other is declined, never shortened.
-function prepareRecord(
-  value: unknown,
-  identity: DeduplicationInput,
-  body: string,
-  admittedAt: number,
-  storedClasses: ReadonlySet<StoredRetentionClass>,
-): PreparedRecord {
+function prepareRecord(input: PreparedRecordInput): PreparedRecord {
+  const { value, identity, body, admittedAt, storedClasses } = input;
   const record = value as {
     readonly data?: { readonly retention_class?: unknown };
     readonly tenant?: { readonly scope?: unknown; readonly effective_tenant_id?: unknown };
