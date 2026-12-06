@@ -128,7 +128,9 @@ export class CollectorIngress {
     this.#storage = storagePortOf(options.storage);
   }
 
-  submit(submission: Submission): IngressResult {
+  // Always a promise, with or without storage, so callers learn one interface
+  // whichever backend sits behind the port (#976).
+  async submit(submission: Submission): Promise<IngressResult> {
     const authentication = authenticate(this.#authenticator, submission.credentials);
     if (authentication.kind === "rejected") {
       return reject(authentication.diagnostic, this.#metrics);
@@ -181,12 +183,12 @@ export class CollectorIngress {
   // port duplicate is the distinct duplicate outcome, acknowledged `persisted`
   // because the record is durable; every other outcome rejects and leaves
   // nothing behind, so a retry reaches the port again.
-  #persist(port: StoragePort, value: unknown, identity: DeduplicationInput, body: string): IngressResult {
+  async #persist(port: StoragePort, value: unknown, identity: DeduplicationInput, body: string): Promise<IngressResult> {
     const prepared = prepareRecord(value, identity, body, this.#now());
     if (prepared.kind === "rejected") {
       return reject(prepared.diagnostic, this.#metrics, prepared.metric);
     }
-    const written = putWithoutThrowing(port, prepared.scope, prepared.record);
+    const written = await putWithoutThrowing(port, prepared.scope, prepared.record);
     if (written.kind === "written") {
       this.#metrics.increment("persisted");
       return { kind: "persisted", eventId: identity.eventId, senderIdentity: identity.senderIdentity };
@@ -354,12 +356,13 @@ function storageScopeOf(
   return isStorageScope(candidate) ? candidate : null;
 }
 
-// The port contract forbids exceptions, but the ingress does not rely on a
-// port honouring it: a throw or an unrecognised result leaves the write's
-// outcome unknown, and unknown is never persisted.
-function putWithoutThrowing(port: StoragePort, scope: StorageScope, record: StoredRecord): PutResult {
+// The port contract forbids exceptions and rejections, but the ingress does
+// not rely on a port honouring it: a throw, a rejected promise, or an
+// unrecognised result leaves the write's outcome unknown, and unknown is never
+// persisted.
+async function putWithoutThrowing(port: StoragePort, scope: StorageScope, record: StoredRecord): Promise<PutResult> {
   try {
-    const result = port.put(scope, record);
+    const result: unknown = await port.put(scope, record);
     return isPutResult(result) ? result : { kind: "indeterminate" };
   } catch {
     return { kind: "indeterminate" };

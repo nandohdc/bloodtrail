@@ -113,8 +113,8 @@ async function readBodyOrAbort(req: IncomingMessage): Promise<{ body: string | n
 
 // Only an event that passed SDK validation reaches the ingress. A duplicate is acknowledged and never
 // admitted twice; an event that reuses an admitted identifier with different content is a conflict.
-function admit(state: ReceiverState, credentials: unknown, body: string): Reply {
-  const result: IngressResult = state.ingress.submit({ credentials, body });
+async function admit(state: ReceiverState, credentials: unknown, body: string): Promise<Reply> {
+  const result: IngressResult = await state.ingress.submit({ credentials, body });
   if (result.kind === "admitted" || result.kind === "persisted") {
     state.counts.accepted += 1;
     // The event in full, exactly as it arrived.
@@ -171,7 +171,7 @@ async function handleSubmission(
     console.log(`receiver:invalid ${validated.error.code} ${validated.error.path}`);
     return { reply: reject(state, 422, "invalid_event"), close: false };
   }
-  return { reply: admit(state, credentials, body), close: false };
+  return { reply: await admit(state, credentials, body), close: false };
 }
 
 function send(res: ServerResponse, reply: Reply): void {

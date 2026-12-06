@@ -69,6 +69,12 @@
   - string and stream bodies of the same bytes give the same outcome.
 
   Verify that they fail on the synchronous ingress.
+
+  P1 (#976) progress (commits `c584f6ac8bbc` and `38f634fc82c8`): tests `A1`
+  (`packages/security-audit-collector/tests/ingress.test.ts`) and `A2`–`A5`
+  (`packages/security-audit-collector/tests/storage.test.ts`) pin the asynchronous `submit()` and `StoragePort`
+  items above, and all five fail on merge base `origin/main` (`1ed47ce445b4`). This box remains unchecked until
+  #978 (P3) lands the stream-body items.
 - [ ] 2.2 Make `StoragePort` asynchronous, make `submit()` always return a promise and accept a `string` or
   `AsyncIterable<Uint8Array>` body, and adapt `SqliteStorage`, the storage and ingress tests, and the
   package-contents probe. Update the Node binding's evaluation receiver to await `submit()`, keeping its
@@ -77,6 +83,13 @@
   - the `secure_delete` residue probe still passes;
   - `npm run validate --prefix packages/security-audit-sdk-node` passes, including the evaluation kit and
     receiver controls.
+
+  P1 (#976) progress (commits `c584f6ac8bbc` and `38f634fc82c8`): `StoragePort` and `CollectorIngress.submit()`
+  are asynchronous, with `SqliteStorage`, the collector tests, `check-package-contents.mjs`, and the Node
+  binding's `examples/evaluation-receiver.ts` migrated; `npm run validate --prefix
+  packages/security-audit-collector`, the `secure_delete` residue probe (`S12`), and `npm run validate --prefix
+  packages/security-audit-sdk-node` (including the evaluation kit and receiver controls) pass. This box remains
+  unchecked until #978 (P3) adds `AsyncIterable<Uint8Array>` body support.
 - [ ] 2.3 Add `storage.storedRetentionClasses`, with tests that:
   - an undeclared class is declined with `COLLECTOR_RETENTION_CLASS_DECLINED` before the port is called;
   - an empty or unknown class fails construction;
