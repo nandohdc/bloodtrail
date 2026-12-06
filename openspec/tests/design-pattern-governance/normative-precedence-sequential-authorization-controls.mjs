@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
@@ -6,17 +7,13 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
 
-import {
-  dedicatedRecordProblems,
-  discoverAuthorizations,
-  evaluateAuthorizationSet,
-  validateBoundaryParent
-} from "../../scripts/normative-precedence/authorization-discovery.mjs";
+import { discoverAuthorizations } from "../../scripts/normative-precedence/authorization-discovery.mjs";
 import { inspectRepository } from "../../scripts/normative-precedence/model.mjs";
 import { recomputePinEvidence } from "../../scripts/normative-precedence/pin-sets.mjs";
 import { validatePolicySchema } from "../../scripts/normative-precedence/policy-validation.mjs";
 import {
   GOVERNED_OPERATIONS,
+  authorizedPathMatches,
   classifyCommitOperation,
   constructAuthorizationGraph,
   evaluateCommitIntervals,
@@ -31,6 +28,10 @@ const authSchemaPath = resolve(repoRoot, "openspec/governance/schemas/change-aut
 const GIT_FIXTURE_CONFIG = Object.freeze(["-c", "maintenance.auto=false", "-c", "gc.auto=0"]);
 const livePolicy = JSON.parse(readFileSync(resolve(repoRoot, "openspec/governance/normative-source-precedence.json"), "utf8"));
 const liveContract = JSON.parse(readFileSync(resolve(repoRoot, "contracts/security-audit/source/contract.source.json"), "utf8"));
+
+function sha256Hex(filePath) {
+  return createHash("sha256").update(readFileSync(filePath)).digest("hex");
+}
 
 function validBaseAuthorization(overrides = {}) {
   return {
@@ -59,8 +60,8 @@ function validSupersession(overrides = {}) {
   return {
     predecessor_id: "auth-root",
     predecessor_path: "openspec/changes/test-change/authorizations/auth-root.json",
-    predecessor_object: "1".repeat(40),
-    predecessor_introducing_commit: "2".repeat(40),
+    predecessor_blob_sha256: "a".repeat(64),
+    predecessor_commit: "1".repeat(40),
     change_id: "test-change",
     operation: "IMPLEMENT",
     ...overrides
@@ -74,11 +75,13 @@ function sampleRoot(overrides = {}) {
     operation: "IMPLEMENT",
     status: "CURRENT",
     path: "openspec/changes/test-change/authorizations/auth-root.json",
-    object: "a".repeat(40),
+    blob_sha256: "a".repeat(64),
     introducing_commit: "1".repeat(40),
     scope_paths: ["packages/pred/"],
     authorized_capabilities: ["change-governance"],
     authorized_delta_objects: { "change-governance": "7".repeat(40) },
+    record_format: "SCHEMA_JSON",
+    diagnostics: [],
     ...overrides
   };
 }
@@ -90,18 +93,13 @@ function sampleSuccessor(overrides = {}) {
     operation: "IMPLEMENT",
     status: "CURRENT",
     path: "openspec/changes/test-change/authorizations/auth-successor.json",
-    object: "b".repeat(40),
+    blob_sha256: "b".repeat(64),
     introducing_commit: "2".repeat(40),
     boundary_parent: "3".repeat(40),
     scope_paths: ["packages/succ/**"],
-    supersession: {
-      predecessor_id: "auth-root",
-      predecessor_path: "openspec/changes/test-change/authorizations/auth-root.json",
-      predecessor_object: "a".repeat(40),
-      predecessor_introducing_commit: "1".repeat(40),
-      change_id: "test-change",
-      operation: "IMPLEMENT"
-    },
+    supersession: validSupersession(),
+    record_format: "SCHEMA_JSON",
+    diagnostics: [],
     ...overrides
   };
 }
@@ -246,7 +244,7 @@ function buildAuthJson(ctx, { id, scopePaths, status = "CURRENT", boundaryParent
     authorized_delta_objects: { "change-governance": ctx.deltaObject }
   };
   if (boundaryParent) record.boundary_parent = boundaryParent;
-  if (supersession) record.supersession = supersession;
+  if (supersession !== null) record.supersession = supersession;
   return record;
 }
 
@@ -256,13 +254,14 @@ function commitSequentialPair(ctx, {
   interval1Files = {},
   rootStatus = "CURRENT",
   rootSigned = true,
-  succSigned = true
+  succSigned = true,
+  overrideBoundaryParent = undefined
 }) {
   const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
   const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
   writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", status: rootStatus, scopePaths: rootScope }));
   const cA = commitFixture(ctx.root, "root auth", { signed: rootSigned });
-  const rootBlob = runGit(ctx.root, ["rev-parse", `${cA}:${rootPath}`]);
+  const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
 
   let pB = cA;
   const interval1Entries = Object.entries(interval1Files);
@@ -271,22 +270,23 @@ function commitSequentialPair(ctx, {
     pB = commitFixture(ctx.root, "interval 1 commit");
   }
 
+  const boundaryParent = overrideBoundaryParent === undefined ? pB : overrideBoundaryParent;
   const succRecord = buildAuthJson(ctx, {
     id: "auth-successor",
     scopePaths: succScope,
-    boundaryParent: pB,
+    boundaryParent,
     supersession: {
       predecessor_id: "auth-root",
       predecessor_path: rootPath,
-      predecessor_object: rootBlob,
-      predecessor_introducing_commit: cA,
+      predecessor_blob_sha256: rootBlobSha256,
+      predecessor_commit: cA,
       change_id: ctx.changeId,
       operation: "IMPLEMENT"
     }
   });
   writeJsonFixture(ctx.root, succPath, succRecord);
   const cB = commitFixture(ctx.root, "successor auth", { signed: succSigned });
-  return { rootPath, succPath, cA, pB, cB };
+  return { rootPath, succPath, cA, pB, cB, rootBlobSha256 };
 }
 
 function withSignedSequentialRepo(fn) {
@@ -298,7 +298,7 @@ function withSignedSequentialRepo(fn) {
   }
 }
 
-test("G2-2.1 change-authorization schema accepts optional closed supersession and boundary_parent while keeping historical records valid", () => {
+test("G2-2.1 change-authorization schema accepts optional closed supersession (SHA-256 blob + SHA-1 commit) and boundary_parent while keeping historical records valid", () => {
   const schema = JSON.parse(readFileSync(authSchemaPath, "utf8"));
   const successor = validBaseAuthorization({ boundary_parent: "3".repeat(40), supersession: validSupersession() });
   assert.deepEqual(validatePolicySchema(successor, schema, "successor.json", schema), []);
@@ -307,9 +307,12 @@ test("G2-2.1 change-authorization schema accepts optional closed supersession an
   assert.ok(validatePolicySchema(withExtra, schema, "extra.json", schema).some((d) => d.code === "policy-schema-additional"));
 
   const missingField = validSupersession();
-  delete missingField.predecessor_object;
+  delete missingField.predecessor_blob_sha256;
   const incomplete = validBaseAuthorization({ boundary_parent: "3".repeat(40), supersession: missingField });
   assert.ok(validatePolicySchema(incomplete, schema, "missing.json", schema).some((d) => d.code === "policy-schema-required"));
+
+  const shortBlobHash = validBaseAuthorization({ boundary_parent: "3".repeat(40), supersession: validSupersession({ predecessor_blob_sha256: "a".repeat(40) }) });
+  assert.ok(validatePolicySchema(shortBlobHash, schema, "sha1-not-sha256.json", schema).some((d) => d.code === "policy-schema-pattern"));
 
   const badParent = validBaseAuthorization({ boundary_parent: "not-a-sha1", supersession: validSupersession() });
   assert.ok(validatePolicySchema(badParent, schema, "bad-parent.json", schema).some((d) => d.code === "policy-schema-pattern"));
@@ -334,45 +337,49 @@ test("G2-2.2a valid sequential chain resolves unique leaf, ordered chain, and in
   assert.deepEqual(res.chain.map((r) => r.id), ["auth-root", "auth-successor"]);
 });
 
-test("G2-2.2b graph invariants reject multiple roots, self-supersession, cycles, forks, orphans, duplicates, revocation, and inactive status", () => {
+test("G2-2.2b graph invariants emit spec codes for multiple leaves, missing binding, self-supersession, cycles, forks, orphans, revocation, and status mutation", () => {
   const cases = [
-    [[sampleRoot({ id: "r1" }), sampleRoot({ id: "r2" })], "authorization-multiple-roots"],
-    [[sampleRoot({ supersession: validSupersession({ predecessor_id: "auth-root" }) })], "authorization-self-supersession"],
+    [[sampleRoot({ id: "r1" }), sampleRoot({ id: "r2" })], "authorization-multiple-leaves"],
+    [[sampleRoot({ id: "r1" }), sampleRoot({ id: "r2" })], "missing-supersession-binding"],
+    [[sampleRoot(), sampleSuccessor({ supersession: null })], "missing-supersession-binding"],
+    [[sampleRoot({ supersession: validSupersession({ predecessor_id: "auth-root" }) })], "self-supersession"],
+    [[sampleRoot({ id: "r1", path: "same/path.json", supersession: validSupersession({ predecessor_id: "r2", predecessor_path: "same/path.json" }) })], "self-supersession"],
     [[
       sampleRoot({ id: "a", supersession: validSupersession({ predecessor_id: "b" }) }),
       sampleRoot({ id: "b", supersession: validSupersession({ predecessor_id: "a" }) })
-    ], "authorization-cycle-detected"],
+    ], "cyclic-supersession"],
     [[
       sampleRoot({ id: "a", supersession: validSupersession({ predecessor_id: "c" }) }),
       sampleRoot({ id: "b", supersession: validSupersession({ predecessor_id: "a" }) }),
       sampleRoot({ id: "c", supersession: validSupersession({ predecessor_id: "b" }) })
-    ], "authorization-cycle-detected"],
-    [[sampleRoot(), sampleSuccessor({ id: "s1" }), sampleSuccessor({ id: "s2" })], "authorization-topology-fork"],
-    [[sampleSuccessor({ supersession: validSupersession({ predecessor_id: "missing" }) })], "authorization-orphan-successor"],
+    ], "cyclic-supersession"],
+    [[sampleRoot(), sampleSuccessor({ id: "s1" }), sampleSuccessor({ id: "s2" })], "authorization-multiple-leaves"],
+    [[sampleSuccessor({ supersession: validSupersession({ predecessor_id: "missing" }) })], "predecessor-binding-mismatch"],
     [[sampleRoot({ id: "dup" }), sampleRoot({ id: "dup" })], "authorization-duplicate-id"],
     [[sampleRoot({ status: "REVOKED" }), sampleSuccessor()], "authorization-lineage-revoked"],
-    [[sampleRoot({ status: "SUPERSEDED" }), sampleSuccessor()], "authorization-status-invalid"]
+    [[sampleRoot({ status: "SUPERSEDED" }), sampleSuccessor()], "historical-status-mutation"]
   ];
   for (const [records, expectedCode] of cases) {
     const res = resolveEffectiveAuthority(constructAuthorizationGraph(records));
     assert.equal(res.effective, null, `expected null effective for ${expectedCode}`);
-    assert.ok(res.diagnostics.some((d) => d.code === expectedCode), `expected ${expectedCode}`);
+    assert.ok(res.diagnostics.some((d) => d.code === expectedCode), `expected ${expectedCode}, got ${JSON.stringify(res.diagnostics)}`);
   }
   assert.ok(validateGraphInvariants(constructAuthorizationGraph([])).some((d) => d.code === "authorization-no-root"));
 });
 
-test("G2-2.2c predecessor binding checks reject every mismatch and ancestry violation", () => {
+test("G2-2.2c predecessor binding checks emit spec codes for every mismatch and ancestry violation", () => {
   const root = sampleRoot();
   const map = new Map([[root.id, root]]);
   const checks = [
-    [sampleSuccessor({ supersession: validSupersession({ predecessor_id: "absent" }) }), "authorization-predecessor-missing", undefined],
-    [sampleSuccessor({ supersession: validSupersession({ change_id: "other-change" }) }), "authorization-change-namespace-mismatch", undefined],
-    [sampleSuccessor({ supersession: validSupersession({ operation: "FOLD" }) }), "authorization-operation-mismatch", undefined],
-    [sampleSuccessor({ supersession: validSupersession({ predecessor_path: "wrong/path.json" }) }), "authorization-predecessor-path-mismatch", undefined],
-    [sampleSuccessor({ supersession: validSupersession({ predecessor_object: "f".repeat(40) }) }), "authorization-predecessor-blob-mismatch", undefined],
-    [sampleSuccessor({ supersession: validSupersession({ predecessor_introducing_commit: "9".repeat(40) }) }), "authorization-predecessor-commit-mismatch", undefined],
-    [sampleSuccessor(), "authorization-predecessor-not-ancestor", (a, b) => !(a === "1".repeat(40) && b === "2".repeat(40))],
-    [sampleSuccessor(), "authorization-boundary-parent-not-descendant", (a, b) => !(a === "1".repeat(40) && b === "3".repeat(40))]
+    [sampleSuccessor({ supersession: null }), "missing-supersession-binding", undefined],
+    [sampleSuccessor({ supersession: validSupersession({ predecessor_id: "absent" }) }), "predecessor-binding-mismatch", undefined],
+    [sampleSuccessor({ supersession: validSupersession({ change_id: "other-change" }) }), "predecessor-binding-mismatch", undefined],
+    [sampleSuccessor({ supersession: validSupersession({ operation: "FOLD" }) }), "predecessor-binding-mismatch", undefined],
+    [sampleSuccessor({ supersession: validSupersession({ predecessor_path: "wrong/path.json" }) }), "predecessor-binding-mismatch", undefined],
+    [sampleSuccessor({ supersession: validSupersession({ predecessor_blob_sha256: "f".repeat(64) }) }), "predecessor-binding-mismatch", undefined],
+    [sampleSuccessor({ supersession: validSupersession({ predecessor_commit: "9".repeat(40) }) }), "predecessor-binding-mismatch", undefined],
+    [sampleSuccessor(), "predecessor-binding-mismatch", (a, b) => !(a === "1".repeat(40) && b === "2".repeat(40))],
+    [sampleSuccessor(), "boundary-anchor-mismatch", (a, b) => !(a === "1".repeat(40) && b === "3".repeat(40))]
   ];
   for (const [succ, code, isAncestor] of checks) {
     const diags = validatePredecessorBinding(succ, map, { isAncestor });
@@ -380,11 +387,16 @@ test("G2-2.2c predecessor binding checks reject every mismatch and ancestry viol
   }
 });
 
-test("G2-2.2d operation attribution uses closed 7-operation taxonomy and discrete intervals enforce scope boundaries", () => {
+test("G2-2.2d operation attribution, non-widening scope matcher, and discrete interval violation codes", () => {
   assert.deepEqual(GOVERNED_OPERATIONS, ["PROPOSE", "IMPLEMENT", "VERIFY", "RESOLVE_DEBT", "FOLD", "ACTIVATE", "RELEASE"]);
   assert.equal(classifyCommitOperation({ hash: "t3", changed_paths: ["openspec/governance/normative-precedence-pins/current-pre-fold-cb-018.json"] }), "RESOLVE_DEBT");
   assert.equal(classifyCommitOperation({ hash: "mixed", changed_paths: ["openspec/governance/normative-precedence-pins/pin.json", "packages/a/file.ts"] }), "IMPLEMENT");
   assert.equal(classifyCommitOperation({ hash: "impl", changed_paths: ["packages/a/file.ts"] }), "IMPLEMENT");
+
+  // Single-level dir/* must NOT widen to match arbitrary children (Finding 7)
+  assert.equal(authorizedPathMatches("packages/x/child.txt", "packages/x/*"), false);
+  assert.equal(authorizedPathMatches("packages/x/child.txt", "packages/x/"), true);
+  assert.equal(authorizedPathMatches("packages/x/nested/a.txt", "packages/x/**"), true);
 
   const root = sampleRoot({ scope_paths: ["packages/pred/"] });
   const succ = sampleSuccessor({ scope_paths: ["packages/succ/**"] });
@@ -400,41 +412,67 @@ test("G2-2.2d operation attribution uses closed 7-operation taxonomy and discret
     { hash: "c1", changed_paths: ["packages/succ/early.mjs"] },
     { hash: succ.introducing_commit, changed_paths: [succ.path] }
   ], root, succ);
-  assert.ok(retro.some((d) => d.code === "apply-scope-unauthorized" && d.path === "packages/succ/early.mjs"));
+  assert.ok(retro.some((d) => d.code === "retroactive-scope-violation" && d.path === "packages/succ/early.mjs"));
 
   const leak = evaluateCommitIntervals([
     { hash: succ.introducing_commit, changed_paths: [succ.path] },
     { hash: "c2", changed_paths: ["packages/pred/late.mjs"] }
   ], root, succ);
-  assert.ok(leak.some((d) => d.code === "apply-scope-unauthorized" && d.path === "packages/pred/late.mjs"));
+  assert.ok(leak.some((d) => d.code === "successor-scope-violation" && d.path === "packages/pred/late.mjs"));
 
-  const isAncestor = (anc, desc) => anc === succ.introducing_commit && desc === "c-after";
-  assert.deepEqual(evaluateCommitIntervals([{ hash: "c-after", changed_paths: ["packages/succ/after.mjs"] }], root, succ, { isAncestor }), []);
-  assert.ok(evaluateCommitIntervals([{ hash: "c-after", changed_paths: ["packages/pred/after.mjs"] }], root, succ, { isAncestor }).some((d) => d.path === "packages/pred/after.mjs"));
+  // Side branch Y forked from pB and merged after cB: Y is NOT an ancestor of pB -> interval 2 (Finding 2)
+  const isAncestorMergedSide = (anc, desc) => anc === desc || (anc === "pB" && desc === "pB");
+  assert.deepEqual(
+    evaluateCommitIntervals([{ hash: "Y", changed_paths: ["packages/succ/side.mjs"] }], root, succ, { isAncestor: isAncestorMergedSide }),
+    []
+  );
+  assert.ok(
+    evaluateCommitIntervals([{ hash: "Y", changed_paths: ["packages/pred/late.mjs"] }], root, succ, { isAncestor: isAncestorMergedSide })
+      .some((d) => d.code === "successor-scope-violation" && d.path === "packages/pred/late.mjs")
+  );
 });
 
-test("G2-2.3a authorization-discovery exports evaluate sequential DAG, dedicated commits, and boundary parents", () => {
-  const legacy = { id: "legacy-apply", operation: "IMPLEMENT", status: "SUPERSEDED", record_format: "SIGNED_MARKDOWN_BOOTSTRAP", diagnostics: [] };
-  const root = sampleRoot({ record_format: "SCHEMA_JSON", diagnostics: [] });
-  const succ = sampleSuccessor({ record_format: "SCHEMA_JSON", diagnostics: [] });
-  const policy = { authorization_discovery: { current_statuses: ["CURRENT"] } };
+test("G2-2.3a schema-backed roots without supersession enter DAG (never CURRENT-count fallback) and legacy index contradiction fires through discoverAuthorizations", () => withSignedSequentialRepo((ctx) => {
+  const root1Path = `${ctx.changeRel}/authorizations/root-1.json`;
+  const root2Path = `${ctx.changeRel}/authorizations/root-2.json`;
+  writeJsonFixture(ctx.root, root1Path, buildAuthJson(ctx, { id: "root-1", scopePaths: ["packages/a/"] }));
+  commitFixture(ctx.root, "first root auth");
+  writeJsonFixture(ctx.root, root2Path, buildAuthJson(ctx, { id: "root-2", scopePaths: ["packages/b/"] }));
+  commitFixture(ctx.root, "second root auth without supersession");
 
-  const ok = evaluateAuthorizationSet([legacy, root, succ], "IMPLEMENT", policy, { changeId: "test-change" });
-  assert.deepEqual(ok.diagnostics, []);
-  assert.equal(ok.current.id, "auth-successor");
-  assert.deepEqual(ok.chain.map((r) => r.id), ["auth-root", "auth-successor"]);
+  const twoRoots = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(twoRoots.current, null);
+  assert.ok(twoRoots.diagnostics.some((d) => d.code === "authorization-multiple-leaves"));
+  assert.ok(twoRoots.diagnostics.some((d) => d.code === "missing-supersession-binding"));
 
-  const conflict = evaluateAuthorizationSet([root, succ], "IMPLEMENT", policy, { changeId: "test-change", indexCurrentId: "auth-root" });
-  assert.equal(conflict.current, null);
-  assert.ok(conflict.diagnostics.some((d) => d.code === "authorization-index-contradiction"));
+  // Legacy index contradiction through production discoverAuthorizations (Finding 4)
+  withSignedSequentialRepo((ctx2) => {
+    const legacyDoc = `${ctx2.changeRel}/legacy-apply.md`;
+    writeFixtureFile(ctx2.root, legacyDoc, "# Legacy apply\n");
+    const legacyCommit = commitFixture(ctx2.root, "legacy record");
+    const legacyObject = runGit(ctx2.root, ["rev-parse", `${legacyCommit}:${legacyDoc}`]);
+    writeJsonFixture(ctx2.root, `${ctx2.changeRel}/authorization-index.json`, {
+      schema: ctx2.policy.authorization_discovery.legacy_index_schema,
+      change_id: ctx2.changeId,
+      records: [{
+        id: "legacy-apply",
+        path: legacyDoc,
+        object: legacyObject,
+        introducing_commit: legacyCommit,
+        operation: "IMPLEMENT",
+        status: "CURRENT",
+        record_format: "LEGACY_MARKDOWN"
+      }]
+    });
+    commitFixture(ctx2.root, "legacy index");
+    commitSequentialPair(ctx2, { rootScope: ["packages/pred/"], succScope: ["packages/succ/"] });
+    const res = discoverAuthorizations(resolve(ctx2.root, ctx2.changeRel), ctx2.root, ctx2.policy, { operation: "IMPLEMENT", baseCommit: ctx2.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "authorization-index-contradiction"));
+  });
+}));
 
-  assert.ok(dedicatedRecordProblems(".", { ...root, status: "SUPERSEDED" }, [root.path, "other/file.txt"]).some((d) => d.code === "authorization-record-not-dedicated"));
-  assert.ok(validateBoundaryParent(".", { ...succ, boundary_parent: undefined }, ["3".repeat(40)]).some((d) => d.code === "authorization-parent-anchor-missing"));
-  assert.ok(validateBoundaryParent(".", succ, ["3".repeat(40), "4".repeat(40)]).some((d) => d.code === "authorization-parent-count-invalid"));
-  assert.ok(validateBoundaryParent(".", succ, ["9".repeat(40)]).some((d) => d.code === "authorization-parent-anchor-mismatch"));
-});
-
-test("G2-2.3b discoverAuthorizations resolves valid signed sequential chain and rejects historical tampering", () => withSignedSequentialRepo((ctx) => {
+test("G2-2.3b discoverAuthorizations resolves valid signed sequential chain and rejects historical tampering and status mutation", () => withSignedSequentialRepo((ctx) => {
   const { rootPath } = commitSequentialPair(ctx, {
     rootScope: [`${ctx.changeRel}/`, "packages/pred/"],
     succScope: [`${ctx.changeRel}/`, "packages/succ/"],
@@ -451,24 +489,111 @@ test("G2-2.3b discoverAuthorizations resolves valid signed sequential chain and 
   writeJsonFixture(ctx.root, rootPath, tampered);
   const onDisk = discoverAuthorizations(changeDir, ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
   assert.equal(onDisk.current, null);
-  assert.ok(onDisk.diagnostics.some((d) => d.code === "authorization-record-history-mismatch"));
+  assert.ok(onDisk.diagnostics.some((d) => d.code === "historical-record-tampered"));
+  assert.ok(onDisk.diagnostics.some((d) => d.code === "historical-status-mutation"));
 
   commitFixture(ctx.root, "mutate historical status");
   const committed = discoverAuthorizations(changeDir, ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
   assert.equal(committed.current, null);
-  assert.ok(committed.diagnostics.some((d) => d.code === "authorization-record-history-mismatch"));
+  assert.ok(committed.diagnostics.some((d) => d.code === "historical-record-tampered"));
+  assert.ok(committed.diagnostics.some((d) => d.code === "historical-status-mutation"));
 }));
 
-test("G2-2.3c discoverAuthorizations rejects unsigned historical predecessor even if marked SUPERSEDED", () => withSignedSequentialRepo((ctx) => {
-  const { rootPath } = commitSequentialPair(ctx, {
-    rootScope: [`${ctx.changeRel}/`],
-    succScope: [`${ctx.changeRel}/`],
-    rootStatus: "SUPERSEDED",
-    rootSigned: false
+test("G2-2.3c discoverAuthorizations rejects unsigned successor (invalid-signature) and unsigned historical predecessor (historical-signature-invalid)", () => {
+  withSignedSequentialRepo((ctx) => {
+    const { succPath } = commitSequentialPair(ctx, {
+      rootScope: [`${ctx.changeRel}/`],
+      succScope: [`${ctx.changeRel}/`],
+      succSigned: false
+    });
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "invalid-signature" && d.path === succPath));
   });
+
+  withSignedSequentialRepo((ctx) => {
+    const { rootPath } = commitSequentialPair(ctx, {
+      rootScope: [`${ctx.changeRel}/`],
+      succScope: [`${ctx.changeRel}/`],
+      rootStatus: "SUPERSEDED",
+      rootSigned: false
+    });
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "historical-signature-invalid" && d.path === rootPath));
+  });
+});
+
+test("G2-2.3d discoverAuthorizations exercises real git dedicated-commit and boundary_parent checks (Finding 5)", () => {
+  // Multi-path introducing commit -> non-dedicated-introducing-commit
+  withSignedSequentialRepo((ctx) => {
+    const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+    writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+    writeFixtureFile(ctx.root, "packages/pred/bundled.txt", "bundled with auth\n");
+    commitFixture(ctx.root, "non-dedicated auth commit");
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "non-dedicated-introducing-commit" && d.path === rootPath));
+  });
+
+  // Missing boundary_parent on successor -> boundary-anchor-mismatch
+  withSignedSequentialRepo((ctx) => {
+    const { succPath } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ/"],
+      overrideBoundaryParent: null
+    });
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "boundary-anchor-mismatch" && d.path === succPath));
+  });
+
+  // Wrong boundary_parent commit SHA -> boundary-anchor-mismatch
+  withSignedSequentialRepo((ctx) => {
+    const { succPath } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ/"],
+      interval1Files: { "packages/pred/w.txt": "work\n" },
+      overrideBoundaryParent: ctx.base
+    });
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "boundary-anchor-mismatch" && d.path === succPath));
+  });
+});
+
+test("G2-2.3e discoverAuthorizations rejects a merge commit introducing a successor authorization", () => withSignedSequentialRepo((ctx) => {
+  const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+  const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
+  writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+  const cA = commitFixture(ctx.root, "root auth");
+  const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
+
+  runGit(ctx.root, ["checkout", "-q", "-b", "side"]);
+  writeFixtureFile(ctx.root, "packages/pred/side.txt", "side\n");
+  commitFixture(ctx.root, "side work");
+  runGit(ctx.root, ["checkout", "-q", "main"]);
+  writeFixtureFile(ctx.root, "packages/pred/main.txt", "main\n");
+  const mainTip = commitFixture(ctx.root, "main work");
+
+  runGit(ctx.root, ["merge", "--no-ff", "--no-commit", "side"]);
+  writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
+    id: "auth-successor",
+    scopePaths: ["packages/succ/"],
+    boundaryParent: mainTip,
+    supersession: {
+      predecessor_id: "auth-root",
+      predecessor_path: rootPath,
+      predecessor_blob_sha256: rootBlobSha256,
+      predecessor_commit: cA,
+      change_id: ctx.changeId,
+      operation: "IMPLEMENT"
+    }
+  }));
+  commitFixture(ctx.root, "merge introducing successor");
   const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
   assert.equal(res.current, null);
-  assert.ok(res.diagnostics.some((d) => d.code === "authorization-signature-invalid" && d.path === rootPath));
+  assert.ok(res.diagnostics.some((d) => d.code === "boundary-anchor-mismatch" && d.path === succPath));
 }));
 
 test("G2-2.4a inspectRepository grants RESOLVE_DEBT immunity by commit attribution without a path-prefix shortcut", () => withSignedSequentialRepo((ctx) => {
@@ -492,8 +617,8 @@ test("G2-2.4a inspectRepository grants RESOLVE_DEBT immunity by commit attributi
   assert.ok(mixed.diagnostics.some((d) => d.code === "apply-scope-exceeded" && d.path === mixedPinRel));
 }));
 
-test("G2-2.4b inspectRepository evaluates discrete intervals (C_A, P_B] and (C_B, HEAD] independently", () => withSignedSequentialRepo((ctx) => {
-  const { cB } = commitSequentialPair(ctx, {
+test("G2-2.4b inspectRepository evaluates discrete intervals (C_A, P_B] and (C_B, HEAD] independently including merged side branches", () => withSignedSequentialRepo((ctx) => {
+  const { pB, cB } = commitSequentialPair(ctx, {
     rootScope: ["packages/pred/"],
     succScope: ["packages/succ/"],
     interval1Files: { "packages/pred/interval1.txt": "in interval 1\n" }
@@ -501,26 +626,35 @@ test("G2-2.4b inspectRepository evaluates discrete intervals (C_A, P_B] and (C_B
   writeFixtureFile(ctx.root, "packages/succ/interval2.txt", "in interval 2\n");
   commitFixture(ctx.root, "interval 2 commit");
 
-  const validFull = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
-  assert.deepEqual(validFull.diagnostics.filter((d) => d.code === "apply-scope-exceeded"), []);
-  const validAfterCb = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: cB });
-  assert.deepEqual(validAfterCb.diagnostics.filter((d) => d.code === "apply-scope-exceeded"), []);
+  const scopeCodes = new Set(["apply-scope-exceeded", "retroactive-scope-violation", "successor-scope-violation"]);
+  assert.deepEqual(inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base }).diagnostics.filter((d) => scopeCodes.has(d.code)), []);
+  assert.deepEqual(inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: cB }).diagnostics.filter((d) => scopeCodes.has(d.code)), []);
 
-  writeFixtureFile(ctx.root, "packages/pred/leaked.txt", "leaked into interval 2\n");
-  commitFixture(ctx.root, "interval 2 predecessor leak");
+  // Merged side branch forked at pB (before cB) and merged after cB -> belongs to interval 2 (Finding 2)
+  runGit(ctx.root, ["checkout", "-q", "-b", "side-valid", pB]);
+  writeFixtureFile(ctx.root, "packages/succ/from-side.txt", "successor scope on side branch\n");
+  commitFixture(ctx.root, "side branch successor-scope commit");
+  runGit(ctx.root, ["checkout", "-q", "main"]);
+  runGit(ctx.root, ["merge", "-q", "--no-ff", "-S", "-m", "merge valid side branch", "side-valid"]);
+  assert.deepEqual(inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base }).diagnostics.filter((d) => scopeCodes.has(d.code)), []);
 
-  assert.ok(inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base }).diagnostics
-    .some((d) => d.code === "apply-scope-exceeded" && d.path === "packages/pred/leaked.txt"));
-  assert.ok(inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: cB }).diagnostics
-    .some((d) => d.code === "apply-scope-exceeded" && d.path === "packages/pred/leaked.txt"));
+  // Merged side branch forked at pB touching root-only path -> must fail with successor-scope-violation (Finding 2)
+  runGit(ctx.root, ["checkout", "-q", "-b", "side-leak", pB]);
+  writeFixtureFile(ctx.root, "packages/pred/leaked-on-side.txt", "root-only path on post-cB merge\n");
+  commitFixture(ctx.root, "side branch predecessor-scope leak");
+  runGit(ctx.root, ["checkout", "-q", "main"]);
+  runGit(ctx.root, ["merge", "-q", "--no-ff", "-S", "-m", "merge leaking side branch", "side-leak"]);
+
+  const leaked = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
+  assert.ok(leaked.diagnostics.some((d) => d.code === "successor-scope-violation" && d.path === "packages/pred/leaked-on-side.txt"));
 }));
 
-test("G2-2.4c inspectRepository rejects retroactive successor scope use in interval (C_A, P_B]", () => withSignedSequentialRepo((ctx) => {
+test("G2-2.4c inspectRepository rejects retroactive successor scope use in interval (C_A, P_B] with retroactive-scope-violation", () => withSignedSequentialRepo((ctx) => {
   commitSequentialPair(ctx, {
     rootScope: ["packages/pred/"],
     succScope: ["packages/succ/"],
     interval1Files: { "packages/succ/retroactive.txt": "too early\n" }
   });
   const res = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
-  assert.ok(res.diagnostics.some((d) => d.code === "apply-scope-exceeded" && d.path === "packages/succ/retroactive.txt"));
+  assert.ok(res.diagnostics.some((d) => d.code === "retroactive-scope-violation" && d.path === "packages/succ/retroactive.txt"));
 }));

@@ -17,7 +17,7 @@ import {
 import { transitionAllowed, validatePolicy } from "./policy-validation.mjs";
 import { validateActivation, validateCompatibilityTransition, validateReviewBinding } from "./binding-validation.mjs";
 import { authorizationCoversDelta, discoverAuthorizations } from "./authorization-discovery.mjs";
-import { classifyCommitOperation, evaluateCommitIntervals } from "./sequential-authorization.mjs";
+import { authorizedPathMatches, classifyCommitOperation, evaluateCommitIntervals } from "./sequential-authorization.mjs";
 import { inspectFold } from "./fold-validation.mjs";
 import { selectCurrentPinSet } from "./pin-sets.mjs";
 import {
@@ -289,11 +289,6 @@ function jsonAtCommit(repoRoot, commit, path) {
   } catch {
     return null;
   }
-}
-
-function authorizedPathMatches(path, declared) {
-  if (declared.endsWith("/**")) return path === declared.slice(0, -3) || path.startsWith(declared.slice(0, -2));
-  return pathMatchesPrefix(path, declared);
 }
 
 /**

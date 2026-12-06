@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import {
   existsSync,
   mkdtempSync,
   readdirSync,
+  readFileSync,
   rmSync,
   writeFileSync,
 } from "node:fs";
@@ -26,6 +28,9 @@ import {
   resolveEffectiveAuthority
 } from "./sequential-authorization.mjs";
 
+const SIGNED_RECORD_FORMATS = Object.freeze(["SIGNED_MARKDOWN_BOOTSTRAP", "SCHEMA_JSON"]);
+const LEGACY_RECORD_FORMATS = Object.freeze(["LEGACY_MARKDOWN", "SIGNED_MARKDOWN_BOOTSTRAP"]);
+
 function jsonAt(repoRoot, commit, path) {
   const value = gitStdout(repoRoot, ["show", `${commit}:${path}`]);
   if (value === null) return null;
@@ -34,6 +39,13 @@ function jsonAt(repoRoot, commit, path) {
   } catch {
     return null;
   }
+}
+
+function firstRecordingCommit(repoRoot, path) {
+  const output = gitStdout(repoRoot, ["log", "--diff-filter=A", "--format=%H", "HEAD", "--", path]);
+  if (!output) return null;
+  const lines = output.split("\n").filter(Boolean);
+  return lines[lines.length - 1] ?? null;
 }
 
 function authorizationIndexPath(changeDir, policy) {
@@ -78,11 +90,16 @@ function changesOnlyItsOwnPath(changed, path) {
   return Array.isArray(changed) && changed.length === 1 && changed[0] === path;
 }
 
-export function dedicatedRecordProblems(repoRoot, record, changedPaths = null) {
+function dedicatedRecordProblems(repoRoot, record) {
   if (record.status !== "CURRENT" && record.record_format !== "SCHEMA_JSON") return [];
-  const changed = changedPaths ?? introducingCommitPaths(repoRoot, record.introducing_commit);
+  const changed = introducingCommitPaths(repoRoot, record.introducing_commit);
   if (changesOnlyItsOwnPath(changed, record.path)) return [];
-  return [diagnostic("authorization-record-not-dedicated", record.path, record.id)];
+  const diagnostics = [diagnostic("authorization-record-not-dedicated", record.path, record.id)];
+  if (record.record_format === "SCHEMA_JSON") {
+    diagnostics.push(diagnostic("non-dedicated-introducing-commit", record.path,
+      `authorization introducing commit for "${record.id}" modified paths other than its own record`));
+  }
+  return diagnostics;
 }
 
 function schemaRecordPaths(changeDir, policy) {
@@ -97,13 +114,15 @@ function schemaRecordPaths(changeDir, policy) {
 function loadSchemaRecords(changeDir, repoRoot, policy) {
   const schema = readJson(resolve(repoRoot, policy.authorization_discovery.record_schema));
   return schemaRecordPaths(changeDir, policy).map((path) => {
-    const value = readJson(path);
+    const rawBytes = readFileSync(path);
+    const value = JSON.parse(rawBytes.toString("utf8"));
     const relativePath = relative(repoRoot, path);
     const introduced = introducingCommit(repoRoot, relativePath);
     return {
       ...value,
       path: relativePath,
       object: gitObject(repoRoot, relativePath),
+      blob_sha256: createHash("sha256").update(rawBytes).digest("hex"),
       introducing_commit: introduced,
       record_format: "SCHEMA_JSON",
       diagnostics: validatePolicySchema(value, schema, relativePath, schema),
@@ -202,27 +221,27 @@ function indexRecords(changeDir, repoRoot, policy) {
   };
 }
 
-export function validateBoundaryParent(repoRoot, record, parentList = null) {
-  if (record.supersession && !record.boundary_parent) {
+function validateBoundaryParent(repoRoot, record) {
+  if (Object.hasOwn(record, "supersession") && !record.boundary_parent) {
     return [diagnostic(
-      "authorization-parent-anchor-missing",
+      "boundary-anchor-mismatch",
       record.path,
       `successor authorization "${record.id}" must declare a boundary_parent commit`
     )];
   }
   if (!record.boundary_parent || !record.introducing_commit) return [];
-  const parents = parentList ?? (gitStdout(repoRoot, ["show", "-s", "--format=%P", record.introducing_commit]) ?? "")
+  const parents = (gitStdout(repoRoot, ["show", "-s", "--format=%P", record.introducing_commit]) ?? "")
     .split(" ").filter(Boolean);
   if (parents.length !== 1) {
     return [diagnostic(
-      "authorization-parent-count-invalid",
+      "boundary-anchor-mismatch",
       record.path,
       `expected exactly 1 parent for introducing commit, got ${parents.length}`
     )];
   }
   if (parents[0] !== record.boundary_parent) {
     return [diagnostic(
-      "authorization-parent-anchor-mismatch",
+      "boundary-anchor-mismatch",
       record.path,
       `declared boundary_parent "${record.boundary_parent}" does not match sole parent "${parents[0] ?? "none"}"`
     )];
@@ -230,18 +249,33 @@ export function validateBoundaryParent(repoRoot, record, parentList = null) {
   return [];
 }
 
+function tamperAndStatusDiagnostics(repoRoot, record) {
+  const firstCommit = firstRecordingCommit(repoRoot, record.path) ?? record.introducing_commit;
+  const diskDiffers = record.object !== gitObjectAt(repoRoot, record.introducing_commit, record.path);
+  const modifiedAfterIntro = gitObjectAt(repoRoot, `${record.introducing_commit}^`, record.path) !== null;
+  if (!diskDiffers && !modifiedAfterIntro) return [];
+  const diagnostics = [
+    diagnostic("authorization-record-history-mismatch", record.path,
+      diskDiffers
+        ? "authorization record bytes on disk differ from its introducing commit"
+        : "current authorization record was modified after its first recording"),
+    diagnostic("historical-record-tampered", record.path,
+      `authorization record "${record.id}" bytes differ from its first-recorded git blob`)
+  ];
+  const initial = firstCommit ? jsonAt(repoRoot, firstCommit, record.path) : null;
+  if (initial?.status === "CURRENT" && record.status !== "CURRENT") {
+    diagnostics.push(diagnostic("historical-status-mutation", record.path,
+      `historical authorization "${record.id}" status was mutated from CURRENT to "${record.status}"`));
+  }
+  return diagnostics;
+}
+
 function validateSchemaRecordHistory(repoRoot, record) {
   const diagnostics = [...(record.diagnostics ?? [])];
   if (!record.introducing_commit) {
     diagnostics.push(diagnostic("authorization-record-history-mismatch", record.path, record.id));
-  }
-  if (record.introducing_commit && record.object !== gitObjectAt(repoRoot, record.introducing_commit, record.path)) {
-    diagnostics.push(diagnostic("authorization-record-history-mismatch", record.path,
-      "authorization record bytes on disk differ from its introducing commit"));
-  }
-  if (record.introducing_commit && gitObjectAt(repoRoot, `${record.introducing_commit}^`, record.path) !== null) {
-    diagnostics.push(diagnostic("authorization-record-history-mismatch", record.path,
-      "current authorization record was modified after its first recording"));
+  } else {
+    diagnostics.push(...tamperAndStatusDiagnostics(repoRoot, record));
   }
   diagnostics.push(...dedicatedRecordProblems(repoRoot, record));
   diagnostics.push(...validateBoundaryParent(repoRoot, record));
@@ -272,18 +306,16 @@ function selectionDiagnostics(records, allOperationRecords, { operation, changeI
   return [];
 }
 
-const LEGACY_RECORD_FORMATS = Object.freeze(["LEGACY_MARKDOWN", "SIGNED_MARKDOWN_BOOTSTRAP"]);
-
 function indexContradictsDag(effective, indexCurrentId) {
   if (!effective || !indexCurrentId) return false;
   return effective.id !== indexCurrentId;
 }
 
-function isInactiveLegacyRecord(record, policy) {
-  return LEGACY_RECORD_FORMATS.includes(record.record_format) && !recordIsCurrent(record, policy);
+function isLegacyRecord(record) {
+  return LEGACY_RECORD_FORMATS.includes(record.record_format);
 }
 
-function evaluateDagAuthorization(operationRecords, { changeId, operation, archived, policy, indexCurrentId, isAncestor }) {
+function evaluateDagAuthorization(operationRecords, { changeId, operation, archived, indexCurrentId, isAncestor }) {
   if (archived && operationRecords.length > 0) {
     return {
       current: null,
@@ -291,7 +323,7 @@ function evaluateDagAuthorization(operationRecords, { changeId, operation, archi
       diagnostics: [diagnostic("authorization-archive-only", changeId, `${operation} authorization belongs to an archived change`)]
     };
   }
-  const dagRecords = operationRecords.filter((record) => !isInactiveLegacyRecord(record, policy));
+  const dagRecords = operationRecords.filter((record) => !isLegacyRecord(record));
   const provenanceErrors = dagRecords.flatMap((record) => record.diagnostics ?? []);
   if (provenanceErrors.length > 0) {
     return { current: null, chain: [], diagnostics: provenanceErrors };
@@ -323,15 +355,15 @@ function evaluateStandardAuthorization(records, operationRecords, { operation, p
 
 export function evaluateAuthorizationSet(records, operation, policy, { changeId = "change", archived = false, indexCurrentId = null, isAncestor = null } = {}) {
   const operationRecords = records.filter((record) => record.operation === operation);
-  if (operationRecords.some((record) => Boolean(record.supersession))) {
+  const usesSchemaDag = operationRecords.some((record) =>
+    record.record_format === "SCHEMA_JSON" || Object.hasOwn(record, "supersession"));
+  if (usesSchemaDag) {
     return evaluateDagAuthorization(operationRecords, { changeId, operation, archived, policy, indexCurrentId, isAncestor });
   }
   return evaluateStandardAuthorization(records, operationRecords, { operation, policy, changeId, archived });
 }
 
-const SIGNED_RECORD_FORMATS = Object.freeze(["SIGNED_MARKDOWN_BOOTSTRAP", "SCHEMA_JSON"]);
-
-function signedRecordProblems(record, repoRoot, registry) {
+function signedRecordProblems(record, repoRoot, registry, { isHistoricalPredecessor = false } = {}) {
   if (!SIGNED_RECORD_FORMATS.includes(record.record_format)) return [];
   const principal = registry.principals?.find((entry) => entry.id === record.principal_id);
   if (!principal || !principal.roles?.includes(record.authority_role)) {
@@ -339,7 +371,8 @@ function signedRecordProblems(record, repoRoot, registry) {
   }
   const signed = verifySignedCommit(repoRoot, record.introducing_commit, principal);
   if (signed.verified) return [];
-  return [diagnostic("authorization-signature-invalid", record.path, signed.reason ?? record.id)];
+  const code = isHistoricalPredecessor ? "historical-signature-invalid" : "invalid-signature";
+  return [diagnostic(code, record.path, signed.reason ?? record.id)];
 }
 
 function proposalBindingProblems(record, repoRoot) {
@@ -361,16 +394,27 @@ function proposalBindingProblems(record, repoRoot) {
   return diagnostics;
 }
 
-function currentRecordDiagnostics(record, repoRoot, registry) {
+function currentRecordDiagnostics(record, repoRoot, registry, options = {}) {
   return [
     ...(record.diagnostics ?? []),
-    ...signedRecordProblems(record, repoRoot, registry),
+    ...signedRecordProblems(record, repoRoot, registry, options),
     ...proposalBindingProblems(record, repoRoot),
   ];
 }
 
 function policyChangePath(changeId) {
   return `openspec/changes/${changeId}`;
+}
+
+function appendUniqueDiagnostics(target, entries) {
+  const seen = new Set(target.map((d) => `${d.code}\0${d.path}\0${d.message}`));
+  for (const entry of entries) {
+    const key = `${entry.code}\0${entry.path}\0${entry.message}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      target.push(entry);
+    }
+  }
 }
 
 export function discoverAuthorizations(changeDir, repoRoot, policy, { operation, baseCommit = null } = {}) {
@@ -382,25 +426,30 @@ export function discoverAuthorizations(changeDir, repoRoot, policy, { operation,
   for (const record of indexed.records) diagnostics.push(...(record.diagnostics ?? []));
   const registry = loadTrustedAuthorityRegistry(repoRoot, policy, baseCommit);
   diagnostics.push(...registry.diagnostics);
+  const predecessorIds = new Set(
+    schemaRecords
+      .filter((record) => record.operation === operation)
+      .map((record) => record.supersession?.predecessor_id)
+      .filter(Boolean)
+  );
   const evaluated = records.map((record) => {
     const mustValidate = recordIsCurrent(record, policy)
       || (record.record_format === "SCHEMA_JSON" && record.operation === operation);
     if (!mustValidate) return record;
-    const recordDiagnostics = currentRecordDiagnostics(record, repoRoot, registry.value);
+    const isHistoricalPredecessor = predecessorIds.has(record.id);
+    const recordDiagnostics = currentRecordDiagnostics(record, repoRoot, registry.value, { isHistoricalPredecessor });
     diagnostics.push(...recordDiagnostics);
     return { ...record, diagnostics: recordDiagnostics };
   });
   const archived = relative(repoRoot, changeDir).startsWith(`${policy.repository_evidence.archive_root}/`);
+  const indexCurrentId = indexed.records.find((record) => record.operation === operation && recordIsCurrent(record, policy))?.id ?? null;
   const selection = evaluateAuthorizationSet(evaluated, operation, policy, {
     changeId: basename(changeDir),
     archived,
+    indexCurrentId,
     isAncestor: (ancestor, descendant) => isAncestorCommit(repoRoot, ancestor, descendant)
   });
-  const seen = new Set(diagnostics.map((d) => `${d.code}\0${d.path}\0${d.message}`));
-  for (const entry of selection.diagnostics) {
-    const key = `${entry.code}\0${entry.path}\0${entry.message}`;
-    if (!seen.has(key)) diagnostics.push(entry);
-  }
+  appendUniqueDiagnostics(diagnostics, selection.diagnostics);
   return { records: evaluated, current: selection.current, chain: selection.chain, registry, diagnostics };
 }
 
