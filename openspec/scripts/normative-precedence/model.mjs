@@ -413,36 +413,56 @@ function inGovernedScope(path, scope) {
   return scope.patterns.some((pattern) => authorizedPathMatches(path, pattern));
 }
 
-function commitChangedPaths(repoRoot, hash, mergeCommit = false) {
-  const args = mergeCommit
-    ? ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", "--no-renames", hash]
-    : ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "--root", hash];
-  const output = gitStdout(repoRoot, args);
+function splitLines(output) {
   return output ? output.split("\n").filter(Boolean) : [];
+}
+
+function revListHashes(repoRoot, baseCommit, flag) {
+  return splitLines(gitStdout(repoRoot, ["rev-list", "--reverse", flag, `${baseCommit}..HEAD`]));
+}
+
+function regularCommitEntry(repoRoot, hash) {
+  const args = ["diff-tree", "--no-commit-id", "--name-only", "-r", "--no-renames", "--root", hash];
+  return { hash, changed_paths: splitLines(gitStdout(repoRoot, args)) };
+}
+
+function mergeCommitEntry(repoRoot, hash) {
+  const args = ["diff-tree", "--cc", "--no-commit-id", "--name-only", "-r", "--no-renames", hash];
+  return { hash, changed_paths: splitLines(gitStdout(repoRoot, args)) };
 }
 
 function commitEntriesInRange(repoRoot, baseCommit) {
   if (!baseCommit) return [];
-  const regularHashes = (gitStdout(repoRoot, ["rev-list", "--reverse", "--no-merges", `${baseCommit}..HEAD`]) ?? "")
-    .split("\n").filter(Boolean);
-  const mergeHashes = (gitStdout(repoRoot, ["rev-list", "--reverse", "--merges", `${baseCommit}..HEAD`]) ?? "")
-    .split("\n").filter(Boolean);
-  const entries = regularHashes.map((hash) => ({ hash, changed_paths: commitChangedPaths(repoRoot, hash, false) }));
-  for (const hash of mergeHashes) {
-    const changed = commitChangedPaths(repoRoot, hash, true);
-    if (changed.length > 0) entries.push({ hash, changed_paths: changed });
-  }
-  return entries;
+  const regular = revListHashes(repoRoot, baseCommit, "--no-merges")
+    .map((hash) => regularCommitEntry(repoRoot, hash));
+  const merges = revListHashes(repoRoot, baseCommit, "--merges")
+    .map((hash) => mergeCommitEntry(repoRoot, hash))
+    .filter((entry) => entry.changed_paths.length > 0);
+  return [...regular, ...merges];
 }
 
 function scopedChainForIntervals(scope) {
   const rawChain = scope.authorizationChain?.length > 0
     ? scope.authorizationChain
     : [{ introducing_commit: null, scope_paths: scope.authorization?.paths ?? [] }];
-  return rawChain.map((auth) => ({
-    ...auth,
-    scope_paths: [...(scope.basePatterns ?? []), ...(auth.scope_paths ?? [])]
-  }));
+  const basePatterns = scope.basePatterns ?? [];
+  return rawChain.map((auth) => ({ ...auth, scope_paths: [...basePatterns, ...(auth.scope_paths ?? [])] }));
+}
+
+function flatScopeDiagnostics(changes, scope) {
+  return changes
+    .filter((path) => !inGovernedScope(path, scope))
+    .map((path) => diagnostic("apply-scope-exceeded", path, "changed path is outside the exact apply-authorized scope"));
+}
+
+function intervalScopeDiagnostics(commits, scope, repoRoot) {
+  const implementCommits = commits.filter((commit) => classifyCommitOperation(commit) !== "RESOLVE_DEBT");
+  const scopedChain = scopedChainForIntervals(scope);
+  return evaluateCommitIntervals(implementCommits, scopedChain[0], scopedChain[1] ?? null, {
+    chain: scopedChain,
+    diagnosticCode: "apply-scope-exceeded",
+    isAncestor: (ancestor, descendant) => isAncestorCommit(repoRoot, ancestor, descendant)
+  });
 }
 
 function applyScopeDiagnostics(changes, scope, { repoRoot, baseCommit }) {
@@ -455,27 +475,10 @@ function applyScopeDiagnostics(changes, scope, { repoRoot, baseCommit }) {
   const authDiagnostics = scope.authorization.diagnostics.map((message) =>
     diagnostic("apply-authorization-invalid", scope.changeRoot, message));
   const commits = commitEntriesInRange(repoRoot, baseCommit);
-  if (commits.length === 0) {
-    return [
-      ...authDiagnostics,
-      ...changes
-        .filter((path) => !inGovernedScope(path, scope))
-        .map((path) => diagnostic("apply-scope-exceeded", path, "changed path is outside the exact apply-authorized scope"))
-    ];
-  }
-  const implementCommits = commits.filter((commit) => classifyCommitOperation(commit) !== "RESOLVE_DEBT");
-  const scopedChain = scopedChainForIntervals(scope);
-  const intervalDiagnostics = evaluateCommitIntervals(
-    implementCommits,
-    scopedChain[0],
-    scopedChain.length === 2 ? scopedChain[1] : null,
-    {
-      chain: scopedChain,
-      diagnosticCode: "apply-scope-exceeded",
-      isAncestor: (ancestor, descendant) => isAncestorCommit(repoRoot, ancestor, descendant)
-    }
-  );
-  return [...authDiagnostics, ...intervalDiagnostics];
+  const scopeViolations = commits.length === 0
+    ? flatScopeDiagnostics(changes, scope)
+    : intervalScopeDiagnostics(commits, scope, repoRoot);
+  return [...authDiagnostics, ...scopeViolations];
 }
 
 function validateEvidenceTransitions(field, lifecycle, declared) {

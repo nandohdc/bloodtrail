@@ -107,34 +107,39 @@ function recordPredecessorEdge(record, edges, parents) {
   parents.set(record.id, predId);
 }
 
+function indexAuthorizationRecord(record, state) {
+  if (state.recordsById.has(record.id)) {
+    state.duplicateIds.push(record);
+    return;
+  }
+  state.recordsById.set(record.id, record);
+  state.edges.set(record.id, []);
+}
+
+function linkAuthorizationRecord(record, state) {
+  if (record.supersession) {
+    recordPredecessorEdge(record, state.edges, state.parents);
+    return;
+  }
+  state.roots.push(record);
+}
+
 /**
  * Constructs a directed graph of authorization records for a given operation.
  */
 export function constructAuthorizationGraph(records) {
-  const recordsById = new Map();
-  const duplicateIds = [];
-  const roots = [];
-  const edges = new Map();
-  const parents = new Map();
+  const state = {
+    records,
+    recordsById: new Map(),
+    duplicateIds: [],
+    roots: [],
+    edges: new Map(),
+    parents: new Map()
+  };
 
-  for (const record of records) {
-    if (recordsById.has(record.id)) {
-      duplicateIds.push(record);
-    } else {
-      recordsById.set(record.id, record);
-      edges.set(record.id, []);
-    }
-  }
-
-  for (const record of records) {
-    if (record.supersession) {
-      recordPredecessorEdge(record, edges, parents);
-    } else {
-      roots.push(record);
-    }
-  }
-
-  return { records, recordsById, duplicateIds, roots, edges, parents };
+  for (const record of records) indexAuthorizationRecord(record, state);
+  for (const record of records) linkAuthorizationRecord(record, state);
+  return state;
 }
 
 function checkDuplicateIds(duplicateIds) {
@@ -378,13 +383,13 @@ function pathMatchesScope(path, scopePatterns) {
   });
 }
 
-function checkCommitScope(commit, auth, intervalKind, diagnosticCode, diagnostics) {
+function checkCommitScope(entry, diagnosticCode, diagnostics) {
+  const { commit, activeAuth, kind } = entry;
   const paths = commit.changed_paths || [];
-  const scopePaths = auth.scope_paths;
-  const unauthorized = paths.filter((path) => !pathMatchesScope(path, scopePaths));
+  const unauthorized = paths.filter((path) => !pathMatchesScope(path, activeAuth.scope_paths));
   for (const path of unauthorized) {
-    const message = intervalKind
-      ? `Path "${path}" in ${intervalKind} interval commit "${commit.hash}" not covered by ${intervalKind} scope`
+    const message = kind
+      ? `Path "${path}" in ${kind} interval commit "${commit.hash}" not covered by ${kind} scope`
       : `Path "${path}" in commit "${commit.hash}" outside root authorization scope`;
     diagnostics.push(diagnostic(diagnosticCode, path, message));
   }
@@ -453,7 +458,7 @@ export function evaluateCommitIntervals(commits, rootAuth, successorAuth = null,
     : partitionCommitsLinearly(commits, activeChain);
   const diagnostics = [];
   for (const entry of entries) {
-    checkCommitScope(entry.commit, entry.activeAuth, entry.kind, diagnosticCode, diagnostics);
+    checkCommitScope(entry, diagnosticCode, diagnostics);
   }
   return diagnostics;
 }
