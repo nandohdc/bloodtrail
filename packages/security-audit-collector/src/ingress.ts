@@ -170,7 +170,14 @@ export class CollectorIngress {
       return reject(received.diagnostic, this.#metrics);
     }
 
-    const parsed = parseBody(this.#parse, received.text);
+    return this.#processReceived(authentication.identity, received.text);
+  }
+
+  // Runs parse → schema → version → [persist | deduplicate → accept] on a
+  // received text body. Called synchronously from submit() for string bodies
+  // so their stage and re-entrant submission order is unchanged.
+  #processReceived(senderIdentity: string, text: string): IngressResult | Promise<IngressResult> {
+    const parsed = parseBody(this.#parse, text);
     if (parsed.kind === "rejected") {
       return reject(parsed.diagnostic, this.#metrics);
     }
@@ -186,7 +193,7 @@ export class CollectorIngress {
     }
 
     const identity: DeduplicationInput = {
-      senderIdentity: authentication.identity,
+      senderIdentity,
       eventId: eventIdOf(parsed.value),
       dedupKey: deduplicationKeyOf(parsed.value),
     };
@@ -194,7 +201,7 @@ export class CollectorIngress {
     // durable, idempotent on the record's scope and identity, and conflict-
     // detecting, so the in-memory ledger would add only its capacity cap (#478).
     if (this.#storage !== null) {
-      return this.#persist(this.#storage, parsed.value, identity, received.text);
+      return this.#persist(this.#storage, parsed.value, identity, text);
     }
 
     const deduplicated = this.#deduplicate(identity);
@@ -202,7 +209,7 @@ export class CollectorIngress {
       return deduplicated;
     }
 
-    const admission = accept(parsed.value, authentication.identity);
+    const admission = accept(parsed.value, senderIdentity);
     this.#metrics.increment("accepted");
     return admission;
   }
