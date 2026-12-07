@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -74,6 +74,7 @@ function sampleRoot(overrides = {}) {
     change_id: "test-change",
     operation: "IMPLEMENT",
     status: "CURRENT",
+    initial_status: "CURRENT",
     path: "openspec/changes/test-change/authorizations/auth-root.json",
     blob_sha256: "a".repeat(64),
     introducing_commit: "1".repeat(40),
@@ -136,7 +137,7 @@ function initSignedGitRepo() {
   const keygen = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", signingKey], { encoding: "utf8" });
   assert.equal(keygen.status, 0, keygen.stderr);
   runGit(root, ["config", "gpg.format", "ssh"]);
-  runGit(root, ["config", "user.signingkey", signingKey]);
+  runGit(root, ["config", "user.signingkey", ".git/fixture-signing-key"]);
   runGit(root, ["config", "commit.gpgsign", "true"]);
   const publicKey = readFileSync(`${signingKey}.pub`, "utf8").trim();
   const fpRes = spawnSync("ssh-keygen", ["-lf", `${signingKey}.pub`, "-E", "sha256"], { encoding: "utf8" });
@@ -289,8 +290,27 @@ function commitSequentialPair(ctx, {
   return { rootPath, succPath, cA, pB, cB, rootBlobSha256 };
 }
 
+let cachedTemplateRepo = null;
+
+function ensureTemplateSequentialRepo() {
+  if (cachedTemplateRepo) return cachedTemplateRepo;
+  cachedTemplateRepo = makeSignedSequentialRepo();
+  process.once("exit", () => {
+    if (cachedTemplateRepo) rmSync(cachedTemplateRepo.root, { recursive: true, force: true });
+  });
+  return cachedTemplateRepo;
+}
+
+function cloneSignedSequentialRepo() {
+  const template = ensureTemplateSequentialRepo();
+  const root = mkdtempSync(resolve(tmpdir(), "bloodtrail-seq-clone-"));
+  rmSync(root, { recursive: true, force: true });
+  cpSync(template.root, root, { recursive: true });
+  return { ...template, root, policy: structuredClone(template.policy) };
+}
+
 function withSignedSequentialRepo(fn) {
-  const ctx = makeSignedSequentialRepo();
+  const ctx = cloneSignedSequentialRepo();
   try {
     fn(ctx);
   } finally {
@@ -657,4 +677,593 @@ test("G2-2.4c inspectRepository rejects retroactive successor scope use in inter
   });
   const res = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
   assert.ok(res.diagnostics.some((d) => d.code === "retroactive-scope-violation" && d.path === "packages/succ/retroactive.txt"));
+}));
+
+test("SEQ-T001 valid predecessor-to-successor chain resolves unique leaf while predecessor remains byte-identical", () => withSignedSequentialRepo((ctx) => {
+  const { rootPath, cB, rootBlobSha256 } = commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"],
+    interval1Files: { "packages/pred/step1.txt": "step 1\n" }
+  });
+  writeFixtureFile(ctx.root, "packages/succ/step2.txt", "step 2\n");
+  const pC = commitFixture(ctx.root, "step 2");
+
+  const changeDir = resolve(ctx.root, ctx.changeRel);
+  const twoNode = discoverAuthorizations(changeDir, ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.deepEqual(twoNode.diagnostics, []);
+  assert.equal(twoNode.current.id, "auth-successor");
+  assert.equal(sha256Hex(resolve(ctx.root, rootPath)), rootBlobSha256);
+
+  const succBlobSha256 = sha256Hex(resolve(ctx.root, `${ctx.changeRel}/authorizations/auth-successor.json`));
+  const thirdPath = `${ctx.changeRel}/authorizations/auth-leaf-3.json`;
+  writeJsonFixture(ctx.root, thirdPath, buildAuthJson(ctx, {
+    id: "auth-leaf-3",
+    scopePaths: ["packages/leaf3/"],
+    boundaryParent: pC,
+    supersession: {
+      predecessor_id: "auth-successor",
+      predecessor_path: `${ctx.changeRel}/authorizations/auth-successor.json`,
+      predecessor_blob_sha256: succBlobSha256,
+      predecessor_commit: cB,
+      change_id: ctx.changeId,
+      operation: "IMPLEMENT"
+    }
+  }));
+  commitFixture(ctx.root, "third authorization");
+  const threeNode = discoverAuthorizations(changeDir, ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.deepEqual(threeNode.diagnostics, []);
+  assert.equal(threeNode.current.id, "auth-leaf-3");
+  assert.deepEqual(threeNode.chain.map((r) => r.id), ["auth-root", "auth-successor", "auth-leaf-3"]);
+}));
+
+test("SEQ-T002 multiple active roots or forked leaves fail closed with authorization-multiple-leaves", () => {
+  withSignedSequentialRepo((ctx) => {
+    writeJsonFixture(ctx.root, `${ctx.changeRel}/authorizations/root-a.json`, buildAuthJson(ctx, { id: "root-a", scopePaths: ["packages/a/"] }));
+    commitFixture(ctx.root, "root a");
+    writeJsonFixture(ctx.root, `${ctx.changeRel}/authorizations/root-b.json`, buildAuthJson(ctx, { id: "root-b", scopePaths: ["packages/b/"] }));
+    commitFixture(ctx.root, "root b");
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "authorization-multiple-leaves"));
+  });
+
+  withSignedSequentialRepo((ctx) => {
+    const { rootPath, cA, cB, rootBlobSha256 } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ-1/"]
+    });
+    writeJsonFixture(ctx.root, `${ctx.changeRel}/authorizations/auth-fork.json`, buildAuthJson(ctx, {
+      id: "auth-fork",
+      scopePaths: ["packages/succ-2/"],
+      boundaryParent: cB,
+      supersession: {
+        predecessor_id: "auth-root",
+        predecessor_path: rootPath,
+        predecessor_blob_sha256: rootBlobSha256,
+        predecessor_commit: cA,
+        change_id: ctx.changeId,
+        operation: "IMPLEMENT"
+      }
+    }));
+    commitFixture(ctx.root, "forked successor");
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "authorization-multiple-leaves"));
+  });
+});
+
+test("SEQ-T003 successor lacking required supersession binding fails closed with missing-supersession-binding", () => {
+  const nullBinding = resolveEffectiveAuthority(constructAuthorizationGraph([sampleRoot(), sampleSuccessor({ supersession: null })]));
+  assert.equal(nullBinding.effective, null);
+  assert.ok(nullBinding.diagnostics.some((d) => d.code === "missing-supersession-binding"));
+
+  const missingCommit = validSupersession();
+  delete missingCommit.predecessor_commit;
+  const incomplete = resolveEffectiveAuthority(constructAuthorizationGraph([sampleRoot(), sampleSuccessor({ supersession: missingCommit })]));
+  assert.equal(incomplete.effective, null);
+  assert.ok(incomplete.diagnostics.some((d) => d.code === "missing-supersession-binding"));
+});
+
+test("SEQ-T004 unsigned or wrong-key-signed successor authorization fails closed with invalid-signature", () => {
+  withSignedSequentialRepo((ctx) => {
+    const { succPath } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ/"],
+      succSigned: false
+    });
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "invalid-signature" && d.path === succPath));
+  });
+
+  withSignedSequentialRepo((ctx) => {
+    const rogueKey = resolve(ctx.root, ".git/rogue-signing-key");
+    const keygen = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", rogueKey], { encoding: "utf8" });
+    assert.equal(keygen.status, 0, keygen.stderr);
+    const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+    const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
+    writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+    const cA = commitFixture(ctx.root, "root auth");
+    const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
+    runGit(ctx.root, ["config", "user.signingkey", ".git/rogue-signing-key"]);
+    writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
+      id: "auth-successor",
+      scopePaths: ["packages/succ/"],
+      boundaryParent: cA,
+      supersession: {
+        predecessor_id: "auth-root",
+        predecessor_path: rootPath,
+        predecessor_blob_sha256: rootBlobSha256,
+        predecessor_commit: cA,
+        change_id: ctx.changeId,
+        operation: "IMPLEMENT"
+      }
+    }));
+    commitFixture(ctx.root, "rogue-signed successor");
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "invalid-signature" && d.path === succPath));
+  });
+});
+
+test("SEQ-T005 predecessor exact binding mismatch (id, path, blob SHA-256, commit SHA-1, change, operation) fails closed with predecessor-binding-mismatch", () => {
+  const overridesList = [
+    { predecessor_id: "wrong-root" },
+    { predecessor_path: "openspec/changes/wrong/authorizations/auth-root.json" },
+    { predecessor_blob_sha256: "f".repeat(64) },
+    { predecessor_commit: "9".repeat(40) },
+    { change_id: "other-change" },
+    { operation: "FOLD" }
+  ];
+  for (const badFields of overridesList) {
+    withSignedSequentialRepo((ctx) => {
+      const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+      const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
+      writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+      const cA = commitFixture(ctx.root, "root auth");
+      const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
+      writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
+        id: "auth-successor",
+        scopePaths: ["packages/succ/"],
+        boundaryParent: cA,
+        supersession: {
+          predecessor_id: "auth-root",
+          predecessor_path: rootPath,
+          predecessor_blob_sha256: rootBlobSha256,
+          predecessor_commit: cA,
+          change_id: ctx.changeId,
+          operation: "IMPLEMENT",
+          ...badFields
+        }
+      }));
+      commitFixture(ctx.root, "mismatched successor");
+      const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+      assert.equal(res.current, null);
+      assert.ok(res.diagnostics.some((d) => d.code === "predecessor-binding-mismatch" && d.path === succPath));
+    });
+  }
+});
+
+test("SEQ-T006 boundary anchor mismatch fails closed with boundary-anchor-mismatch", () => withSignedSequentialRepo((ctx) => {
+  const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+  const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
+  writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+  const cA = commitFixture(ctx.root, "root auth");
+  const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
+  writeFixtureFile(ctx.root, "packages/pred/a.txt", "a\n");
+  commitFixture(ctx.root, "interval 1 commit pB");
+  writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
+    id: "auth-successor",
+    scopePaths: ["packages/succ/"],
+    boundaryParent: cA,
+    supersession: {
+      predecessor_id: "auth-root",
+      predecessor_path: rootPath,
+      predecessor_blob_sha256: rootBlobSha256,
+      predecessor_commit: cA,
+      change_id: ctx.changeId,
+      operation: "IMPLEMENT"
+    }
+  }));
+  commitFixture(ctx.root, "successor with stale boundary_parent cA");
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "boundary-anchor-mismatch" && d.path === succPath));
+}));
+
+test("SEQ-T007 historical predecessor record bytes modified fails closed with historical-record-tampered", () => withSignedSequentialRepo((ctx) => {
+  const { rootPath } = commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"]
+  });
+  const edited = JSON.parse(readFileSync(resolve(ctx.root, rootPath), "utf8"));
+  edited.authorization_scope = "post-hoc widened prose";
+  writeJsonFixture(ctx.root, rootPath, edited);
+  commitFixture(ctx.root, "tamper historical predecessor bytes");
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "historical-record-tampered" && d.path === rootPath));
+}));
+
+test("SEQ-T008 historical record status edited from CURRENT to SUPERSEDED fails with historical-status-mutation while non-CURRENT issuance fails with authorization-inactive", () => {
+  withSignedSequentialRepo((ctx) => {
+    const { rootPath } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ/"]
+    });
+    const mutated = JSON.parse(readFileSync(resolve(ctx.root, rootPath), "utf8"));
+    mutated.status = "SUPERSEDED";
+    writeJsonFixture(ctx.root, rootPath, mutated);
+    commitFixture(ctx.root, "mutate root status to SUPERSEDED");
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "historical-status-mutation" && d.path === rootPath));
+  });
+
+  withSignedSequentialRepo((ctx) => {
+    const histPath = `${ctx.changeRel}/authorizations/auth-historical.json`;
+    writeJsonFixture(ctx.root, histPath, buildAuthJson(ctx, { id: "auth-historical", status: "HISTORICAL", scopePaths: ["packages/pred/"] }));
+    commitFixture(ctx.root, "first commit issued as HISTORICAL");
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "authorization-inactive"));
+    assert.equal(res.diagnostics.some((d) => d.code === "historical-status-mutation"), false);
+  });
+});
+
+test("SEQ-T009 self-supersession by identifier or path fails closed with self-supersession", () => {
+  const byId = resolveEffectiveAuthority(constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ id: "self-node", supersession: validSupersession({ predecessor_id: "self-node" }) })
+  ]));
+  assert.equal(byId.effective, null);
+  assert.ok(byId.diagnostics.some((d) => d.code === "self-supersession"));
+
+  const byPath = resolveEffectiveAuthority(constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ path: "openspec/changes/test-change/authorizations/same.json", supersession: validSupersession({ predecessor_path: "openspec/changes/test-change/authorizations/same.json" }) })
+  ]));
+  assert.equal(byPath.effective, null);
+  assert.ok(byPath.diagnostics.some((d) => d.code === "self-supersession"));
+});
+
+test("SEQ-T010 cyclic supersession chain fails closed with cyclic-supersession", () => {
+  const twoCycle = resolveEffectiveAuthority(constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ id: "node-a", supersession: validSupersession({ predecessor_id: "node-b" }) }),
+    sampleSuccessor({ id: "node-b", supersession: validSupersession({ predecessor_id: "node-a" }) })
+  ]));
+  assert.equal(twoCycle.effective, null);
+  assert.ok(twoCycle.diagnostics.some((d) => d.code === "cyclic-supersession"));
+
+  const threeCycle = resolveEffectiveAuthority(constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ id: "node-1", supersession: validSupersession({ predecessor_id: "node-3" }) }),
+    sampleSuccessor({ id: "node-2", supersession: validSupersession({ predecessor_id: "node-1" }) }),
+    sampleSuccessor({ id: "node-3", supersession: validSupersession({ predecessor_id: "node-2" }) })
+  ]));
+  assert.equal(threeCycle.effective, null);
+  assert.ok(threeCycle.diagnostics.some((d) => d.code === "cyclic-supersession"));
+});
+
+test("SEQ-T011 successor path touched prior to boundary parent P_B fails with retroactive-scope-violation while path in neither scope fails with apply-scope-exceeded", () => withSignedSequentialRepo((ctx) => {
+  commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"],
+    interval1Files: {
+      "packages/succ/early.txt": "successor-only path in predecessor interval\n",
+      "packages/alien/neither.txt": "path in neither scope\n"
+    }
+  });
+  const res = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
+  assert.ok(res.diagnostics.some((d) => d.code === "retroactive-scope-violation" && d.path === "packages/succ/early.txt"));
+  assert.ok(res.diagnostics.some((d) => d.code === "apply-scope-exceeded" && d.path === "packages/alien/neither.txt"));
+  assert.equal(res.diagnostics.some((d) => d.code === "retroactive-scope-violation" && d.path === "packages/alien/neither.txt"), false);
+}));
+
+test("SEQ-T012 predecessor-only path touched after C_B fails with successor-scope-violation while path in neither scope fails with apply-scope-exceeded", () => withSignedSequentialRepo((ctx) => {
+  commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"]
+  });
+  writeFixtureFile(ctx.root, "packages/pred/leaked.txt", "predecessor-only path after C_B\n");
+  writeFixtureFile(ctx.root, "packages/alien/neither.txt", "path in neither scope after C_B\n");
+  commitFixture(ctx.root, "post-C_B out-of-scope commit");
+  const res = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
+  assert.ok(res.diagnostics.some((d) => d.code === "successor-scope-violation" && d.path === "packages/pred/leaked.txt"));
+  assert.ok(res.diagnostics.some((d) => d.code === "apply-scope-exceeded" && d.path === "packages/alien/neither.txt"));
+  assert.equal(res.diagnostics.some((d) => d.code === "successor-scope-violation" && d.path === "packages/alien/neither.txt"), false);
+}));
+
+test("SEQ-T013 historical superseded predecessor failing cryptographic verification fails closed with historical-signature-invalid", () => withSignedSequentialRepo((ctx) => {
+  const { rootPath } = commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"],
+    rootSigned: false,
+    succSigned: true
+  });
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "historical-signature-invalid" && d.path === rootPath));
+}));
+
+test("SEQ-T014 discrete commit intervals (C_A, P_B] and (C_B, HEAD] validate independently with RESOLVE_DEBT immunity", () => withSignedSequentialRepo((ctx) => {
+  commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"],
+    interval1Files: { "packages/pred/only-interval-1.txt": "valid in predecessor interval\n" }
+  });
+  const pinRel = `${ctx.policy.repository_evidence.pin_sets_root}/t3-debt-pin.json`;
+  writeJsonFixture(ctx.root, pinRel, buildPinFixture(ctx.root, ctx.policy, { id: "t3-debt-pin", status: "HISTORICAL" }));
+  commitFixture(ctx.root, "RESOLVE_DEBT pin commit between implementation commits");
+
+  writeFixtureFile(ctx.root, "packages/succ/only-interval-2.txt", "valid in successor interval\n");
+  commitFixture(ctx.root, "successor interval commit");
+
+  const scopeCodes = new Set(["apply-scope-exceeded", "apply-scope-unauthorized", "retroactive-scope-violation", "successor-scope-violation"]);
+  const res = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
+  assert.deepEqual(res.diagnostics.filter((d) => scopeCodes.has(d.code)), []);
+}));
+
+function assertMissingSupersessionField(omittedField) {
+  const schema = JSON.parse(readFileSync(authSchemaPath, "utf8"));
+  const binding = validSupersession();
+  delete binding[omittedField];
+  const record = validBaseAuthorization({ boundary_parent: "3".repeat(40), supersession: binding });
+  assert.ok(validatePolicySchema(record, schema, "missing-field.json", schema).some((d) => d.code === "policy-schema-required"));
+  const map = new Map([["auth-root", sampleRoot()]]);
+  const diags = validatePredecessorBinding(sampleSuccessor({ supersession: binding }), map);
+  assert.ok(diags.some((d) => d.code === "missing-supersession-binding"));
+}
+
+test("NC-SEQ-001 null supersession binding rejected with missing-supersession-binding", () => {
+  const map = new Map([["auth-root", sampleRoot()]]);
+  assert.ok(validatePredecessorBinding(sampleSuccessor({ supersession: null }), map).some((d) => d.code === "missing-supersession-binding"));
+  assert.ok(validateGraphInvariants(constructAuthorizationGraph([sampleRoot(), sampleSuccessor({ supersession: null })])).some((d) => d.code === "missing-supersession-binding"));
+});
+
+test("NC-SEQ-002 supersession missing predecessor_id rejected", () => {
+  assertMissingSupersessionField("predecessor_id");
+});
+
+test("NC-SEQ-003 supersession missing predecessor_path rejected", () => {
+  assertMissingSupersessionField("predecessor_path");
+});
+
+test("NC-SEQ-004 supersession missing or non-SHA256 predecessor_blob_sha256 rejected", () => {
+  assertMissingSupersessionField("predecessor_blob_sha256");
+  const schema = JSON.parse(readFileSync(authSchemaPath, "utf8"));
+  const badHash = validBaseAuthorization({ boundary_parent: "3".repeat(40), supersession: validSupersession({ predecessor_blob_sha256: "a".repeat(40) }) });
+  assert.ok(validatePolicySchema(badHash, schema, "bad-sha256.json", schema).some((d) => d.code === "policy-schema-pattern"));
+});
+
+test("NC-SEQ-005 supersession missing predecessor_commit or carrying extra field rejected", () => {
+  assertMissingSupersessionField("predecessor_commit");
+  const schema = JSON.parse(readFileSync(authSchemaPath, "utf8"));
+  const extra = validBaseAuthorization({ boundary_parent: "3".repeat(40), supersession: validSupersession({ unexpected: "x" }) });
+  assert.ok(validatePolicySchema(extra, schema, "extra.json", schema).some((d) => d.code === "policy-schema-additional"));
+});
+
+test("NC-SEQ-006 mismatched predecessor_id rejected with predecessor-binding-mismatch", () => {
+  const map = new Map([["auth-root", sampleRoot()]]);
+  const diags = validatePredecessorBinding(sampleSuccessor({ supersession: validSupersession({ predecessor_id: "nonexistent-root" }) }), map);
+  assert.ok(diags.some((d) => d.code === "predecessor-binding-mismatch"));
+});
+
+test("NC-SEQ-007 mismatched predecessor_path rejected with predecessor-binding-mismatch", () => {
+  const map = new Map([["auth-root", sampleRoot()]]);
+  const diags = validatePredecessorBinding(sampleSuccessor({ supersession: validSupersession({ predecessor_path: "openspec/changes/test-change/authorizations/other.json" }) }), map);
+  assert.ok(diags.some((d) => d.code === "predecessor-binding-mismatch"));
+});
+
+test("NC-SEQ-008 mismatched predecessor_blob_sha256 rejected with predecessor-binding-mismatch", () => {
+  const map = new Map([["auth-root", sampleRoot()]]);
+  const diags = validatePredecessorBinding(sampleSuccessor({ supersession: validSupersession({ predecessor_blob_sha256: "c".repeat(64) }) }), map);
+  assert.ok(diags.some((d) => d.code === "predecessor-binding-mismatch"));
+});
+
+test("NC-SEQ-009 mismatched predecessor_commit rejected with predecessor-binding-mismatch", () => {
+  const map = new Map([["auth-root", sampleRoot()]]);
+  const diags = validatePredecessorBinding(sampleSuccessor({ supersession: validSupersession({ predecessor_commit: "8".repeat(40) }) }), map);
+  assert.ok(diags.some((d) => d.code === "predecessor-binding-mismatch"));
+});
+
+test("NC-SEQ-010 cross-change supersession attempt rejected with predecessor-binding-mismatch", () => {
+  const map = new Map([["auth-root", sampleRoot()]]);
+  const diags = validatePredecessorBinding(sampleSuccessor({ change_id: "other-change", supersession: validSupersession({ change_id: "other-change" }) }), map);
+  assert.ok(diags.some((d) => d.code === "predecessor-binding-mismatch"));
+});
+
+test("NC-SEQ-011 cross-operation supersession attempt rejected with predecessor-binding-mismatch", () => {
+  const map = new Map([["auth-root", sampleRoot()]]);
+  const diags = validatePredecessorBinding(sampleSuccessor({ operation: "FOLD", supersession: validSupersession({ operation: "FOLD" }) }), map);
+  assert.ok(diags.some((d) => d.code === "predecessor-binding-mismatch"));
+});
+
+test("NC-SEQ-012 self-supersession rejected with self-supersession", () => {
+  const samePath = "openspec/changes/test-change/authorizations/self.json";
+  const graph = constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ path: samePath, supersession: validSupersession({ predecessor_path: samePath }) })
+  ]);
+  assert.ok(validateGraphInvariants(graph).some((d) => d.code === "self-supersession"));
+});
+
+test("NC-SEQ-013 two-node cycle rejected with cyclic-supersession", () => {
+  const graph = constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ id: "c-a", supersession: validSupersession({ predecessor_id: "c-b" }) }),
+    sampleSuccessor({ id: "c-b", supersession: validSupersession({ predecessor_id: "c-a" }) })
+  ]);
+  assert.ok(validateGraphInvariants(graph).some((d) => d.code === "cyclic-supersession"));
+});
+
+test("NC-SEQ-014 three-node cycle rejected with cyclic-supersession", () => {
+  const graph = constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ id: "c-1", supersession: validSupersession({ predecessor_id: "c-3" }) }),
+    sampleSuccessor({ id: "c-2", supersession: validSupersession({ predecessor_id: "c-1" }) }),
+    sampleSuccessor({ id: "c-3", supersession: validSupersession({ predecessor_id: "c-2" }) })
+  ]);
+  assert.ok(validateGraphInvariants(graph).some((d) => d.code === "cyclic-supersession"));
+});
+
+test("NC-SEQ-015 forked successor topology rejected with authorization-multiple-leaves", () => {
+  const graph = constructAuthorizationGraph([
+    sampleRoot(),
+    sampleSuccessor({ id: "fork-1", path: "openspec/changes/test-change/authorizations/fork-1.json" }),
+    sampleSuccessor({ id: "fork-2", path: "openspec/changes/test-change/authorizations/fork-2.json" })
+  ]);
+  assert.ok(validateGraphInvariants(graph).some((d) => d.code === "authorization-multiple-leaves"));
+});
+
+test("NC-SEQ-016 disconnected schema roots fail closed via DAG without CURRENT-count fallback", () => withSignedSequentialRepo((ctx) => {
+  writeJsonFixture(ctx.root, `${ctx.changeRel}/authorizations/r1.json`, buildAuthJson(ctx, { id: "r1", scopePaths: ["packages/a/"] }));
+  commitFixture(ctx.root, "r1");
+  writeJsonFixture(ctx.root, `${ctx.changeRel}/authorizations/r2.json`, buildAuthJson(ctx, { id: "r2", scopePaths: ["packages/b/"] }));
+  commitFixture(ctx.root, "r2");
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "authorization-multiple-leaves"));
+  assert.ok(res.diagnostics.some((d) => d.code === "missing-supersession-binding"));
+}));
+
+test("NC-SEQ-017 boundary_parent mismatching sole parent of C_B rejected with boundary-anchor-mismatch", () => withSignedSequentialRepo((ctx) => {
+  const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+  const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
+  writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+  const cA = commitFixture(ctx.root, "root auth");
+  const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
+  writeFixtureFile(ctx.root, "packages/pred/f.txt", "f\n");
+  commitFixture(ctx.root, "interval 1 commit pB");
+  writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
+    id: "auth-successor",
+    scopePaths: ["packages/succ/"],
+    boundaryParent: cA,
+    supersession: {
+      predecessor_id: "auth-root",
+      predecessor_path: rootPath,
+      predecessor_blob_sha256: rootBlobSha256,
+      predecessor_commit: cA,
+      change_id: ctx.changeId,
+      operation: "IMPLEMENT"
+    }
+  }));
+  commitFixture(ctx.root, "successor with stale boundary_parent cA");
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "boundary-anchor-mismatch" && d.path === succPath));
+}));
+
+test("NC-SEQ-018 boundary_parent not descending from predecessor commit rejected with boundary-anchor-mismatch", () => {
+  const root = sampleRoot();
+  const map = new Map([[root.id, root]]);
+  const diags = validatePredecessorBinding(sampleSuccessor(), map, {
+    isAncestor: (anc, desc) => !(anc === root.introducing_commit && desc === "3".repeat(40))
+  });
+  assert.ok(diags.some((d) => d.code === "boundary-anchor-mismatch"));
+});
+
+test("NC-SEQ-019 successor missing boundary_parent rejected with boundary-anchor-mismatch", () => withSignedSequentialRepo((ctx) => {
+  const { succPath } = commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"],
+    overrideBoundaryParent: null
+  });
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "boundary-anchor-mismatch" && d.path === succPath));
+}));
+
+test("NC-SEQ-020 successor-only path in predecessor interval rejected with retroactive-scope-violation", () => {
+  const root = sampleRoot({ scope_paths: ["packages/pred/"] });
+  const succ = sampleSuccessor({ scope_paths: ["packages/succ/"] });
+  const diags = evaluateCommitIntervals(
+    [{ hash: "c-pred", changed_paths: ["packages/succ/early.mjs"] }],
+    root,
+    succ,
+    { isAncestor: (anc, desc) => anc === "c-pred" && desc === succ.boundary_parent }
+  );
+  assert.ok(diags.some((d) => d.code === "retroactive-scope-violation" && d.path === "packages/succ/early.mjs"));
+});
+
+test("NC-SEQ-021 predecessor-only path in successor interval rejected with successor-scope-violation", () => {
+  const root = sampleRoot({ scope_paths: ["packages/pred/"] });
+  const succ = sampleSuccessor({ scope_paths: ["packages/succ/"] });
+  const diags = evaluateCommitIntervals(
+    [{ hash: "c-succ", changed_paths: ["packages/pred/late.mjs"] }],
+    root,
+    succ,
+    { isAncestor: () => false }
+  );
+  assert.ok(diags.some((d) => d.code === "successor-scope-violation" && d.path === "packages/pred/late.mjs"));
+});
+
+test("NC-SEQ-022 non-dedicated root introducing commit touching >1 path rejected with non-dedicated-introducing-commit", () => withSignedSequentialRepo((ctx) => {
+  const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+  writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+  writeFixtureFile(ctx.root, "packages/pred/extra.txt", "extra\n");
+  commitFixture(ctx.root, "bundled root auth");
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "non-dedicated-introducing-commit" && d.path === rootPath));
+}));
+
+test("NC-SEQ-023 non-dedicated successor introducing commit touching >1 path rejected with non-dedicated-introducing-commit", () => withSignedSequentialRepo((ctx) => {
+  const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
+  const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
+  writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
+  const cA = commitFixture(ctx.root, "root auth");
+  const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
+  writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
+    id: "auth-successor",
+    scopePaths: ["packages/succ/"],
+    boundaryParent: cA,
+    supersession: {
+      predecessor_id: "auth-root",
+      predecessor_path: rootPath,
+      predecessor_blob_sha256: rootBlobSha256,
+      predecessor_commit: cA,
+      change_id: ctx.changeId,
+      operation: "IMPLEMENT"
+    }
+  }));
+  writeFixtureFile(ctx.root, "packages/succ/bundled.txt", "bundled\n");
+  commitFixture(ctx.root, "bundled successor auth");
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "non-dedicated-introducing-commit" && d.path === succPath));
+}));
+
+test("NC-SEQ-024 tampered historical predecessor blob and revoked lineage fail closed", () => {
+  withSignedSequentialRepo((ctx) => {
+    const { rootPath } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ/"]
+    });
+    const tampered = JSON.parse(readFileSync(resolve(ctx.root, rootPath), "utf8"));
+    tampered.status = "SUPERSEDED";
+    writeJsonFixture(ctx.root, rootPath, tampered);
+    commitFixture(ctx.root, "tamper predecessor status");
+    const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+    assert.equal(res.current, null);
+    assert.ok(res.diagnostics.some((d) => d.code === "historical-record-tampered" && d.path === rootPath));
+    assert.ok(res.diagnostics.some((d) => d.code === "historical-status-mutation" && d.path === rootPath));
+  });
+
+  const revoked = resolveEffectiveAuthority(constructAuthorizationGraph([sampleRoot({ status: "REVOKED" }), sampleSuccessor()]));
+  assert.equal(revoked.effective, null);
+  assert.ok(revoked.diagnostics.some((d) => d.code === "authorization-lineage-revoked"));
+});
+
+test("NC-SEQ-025 invalid historical signature on superseded predecessor rejected with historical-signature-invalid", () => withSignedSequentialRepo((ctx) => {
+  const { rootPath } = commitSequentialPair(ctx, {
+    rootScope: ["packages/pred/"],
+    succScope: ["packages/succ/"],
+    rootSigned: false,
+    succSigned: true
+  });
+  const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
+  assert.equal(res.current, null);
+  assert.ok(res.diagnostics.some((d) => d.code === "historical-signature-invalid" && d.path === rootPath));
 }));
