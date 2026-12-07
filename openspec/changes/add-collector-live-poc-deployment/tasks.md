@@ -59,7 +59,7 @@
 
 ## 2. Slice 1: asynchronous port, stored retention classes, PostgreSQL backend
 
-- [ ] 2.1 Add tests to the collector library that pin the asynchronous ingress. They should show that:
+- [x] 2.1 Add tests to the collector library that pin the asynchronous ingress. They should show that:
   - `submit()` returns a promise with and without storage;
   - a pending `put` holds back the outcome;
   - a rejected `put` is indeterminate;
@@ -73,9 +73,17 @@
   P1 (#976) progress (commits `c584f6ac8bbc` and `38f634fc82c8`): tests `A1`
   (`packages/security-audit-collector/tests/ingress.test.ts`) and `A2`–`A5`
   (`packages/security-audit-collector/tests/storage.test.ts`) pin the asynchronous `submit()` and `StoragePort`
-  items above, and all five fail on merge base `origin/main` (`1ed47ce445b4`). This box remains unchecked until
-  #978 (P3) lands the stream-body items.
-- [ ] 2.2 Make `StoragePort` asynchronous, make `submit()` always return a promise and accept a `string` or
+  items above, and all five fail on merge base `origin/main` (`1ed47ce445b4`).
+  Completed in P3 (#978, commits `64c48c05c8b2` and `b9939e73e063`): tests `T1`–`T5`, `T7`, `T8`
+  (`packages/security-audit-collector/tests/ingress.test.ts`) and `T6`
+  (`packages/security-audit-collector/tests/storage.test.ts`) pin authenticate-before-read for missing,
+  malformed, and invalid credentials (`T1`), bounded read and early release without draining at
+  `event_max_bytes` (`T2`), text/stream outcome and counter equivalence across chunk sizes (`T3`), malformed
+  stream/chunk/UTF-8 rejection (`T4`), mid-read stream errors (`T5`), byte-identical storage persistence and
+  text duplicate recognition (`T6`), failed-close preservation (`T7`), and cross-realm `Uint8Array`/Node
+  `Buffer` chunks (`T8`). All eight (`T1`–`T8`) fail on merge base `origin/main` (`05d37d8a7cf5`, `pass 0`,
+  `fail 8`) and pass on the P3 branch.
+- [x] 2.2 Make `StoragePort` asynchronous, make `submit()` always return a promise and accept a `string` or
   `AsyncIterable<Uint8Array>` body, and adapt `SqliteStorage`, the storage and ingress tests, and the
   package-contents probe. Update the Node binding's evaluation receiver to await `submit()`, keeping its
   statuses and its string-anchored receiver controls intact. Verify that:
@@ -88,8 +96,14 @@
   are asynchronous, with `SqliteStorage`, the collector tests, `check-package-contents.mjs`, and the Node
   binding's `examples/evaluation-receiver.ts` migrated; `npm run validate --prefix
   packages/security-audit-collector`, the `secure_delete` residue probe (`S12`), and `npm run validate --prefix
-  packages/security-audit-sdk-node` (including the evaluation kit and receiver controls) pass. This box remains
-  unchecked until #978 (P3) adds `AsyncIterable<Uint8Array>` body support.
+  packages/security-audit-sdk-node` (including the evaluation kit and receiver controls) pass.
+  Completed in P3 (#978, commits `64c48c05c8b2` and `b9939e73e063`): `SubmissionBody = string |
+  AsyncIterable<Uint8Array>` is exported from `packages/security-audit-collector/src/index.ts`, and
+  `CollectorIngress.submit()` authenticates first, reads stream bodies up to `event_max_bytes` via
+  `receiveStream()`/`readBounded()`, releases early without draining, and decodes strict UTF-8 (retaining any
+  leading BOM). `npm run validate --prefix packages/security-audit-collector` (109 runtime tests, including
+  `S12` `secure_delete` residue probe) and `npm run validate --prefix packages/security-audit-sdk-node`
+  (including evaluation kit and receiver controls) pass.
 - [x] 2.3 Add `storage.storedRetentionClasses`, with tests that:
   - an undeclared class is declined with `COLLECTOR_RETENTION_CLASS_DECLINED` before the port is called;
   - an empty or unknown class fails construction;
@@ -105,13 +119,16 @@
   classes when unset (`R3`), and unchanged `policy_governed` rejection (`R4`). Against merge base `origin/main`
   (`be2faf0c8884`), `R1` and `R2` fail while `R3` and `R4` are null controls that pass by construction; all four
   pass after the change.
-- [ ] 2.4 Update the collector README (async usage, stored classes) and `CONTEXT.md` (add **live PoC** and
+- [x] 2.4 Update the collector README (async usage, stored classes) and `CONTEXT.md` (add **live PoC** and
   **local PoC**). Verify that the README examples type-check under `npm run build`.
 
   P2 (#977) progress (commit `85fe6ece798b`): `packages/security-audit-collector/README.md` documents
   `storage.storedRetentionClasses`, its interaction with the fixed candidate durations, and an updated Storage
-  example that type-checks against the built package. This box remains unchecked until #978 (P3) adds stream
-  usage to `README.md` and adds **live PoC** and **local PoC** to `CONTEXT.md`.
+  example that type-checks against the built package.
+  Completed in P3 (#978, commit `64c48c05c8b2`): `packages/security-audit-collector/README.md` documents
+  `AsyncIterable<Uint8Array>` stream usage and its limits with an `IncomingMessage` example, and
+  `packages/security-audit-collector/CONTEXT.md` adds **Live PoC** and **Local PoC**; all three TypeScript
+  examples in `README.md` type-check (`tsc --noEmit --strict`) against the built package.
 - [ ] 2.5 Scaffold `packages/security-audit-collector-server`: a private, UNLICENSED, standalone `package.json` with
   the collector library by `file:` reference, `pg` and `@aws-sdk/rds-signer`, plus its dependency and scope gates.
   Give it the mandatory check set:
