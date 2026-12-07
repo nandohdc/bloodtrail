@@ -118,8 +118,11 @@ function loadSchemaRecords(changeDir, repoRoot, policy) {
     const value = JSON.parse(rawBytes.toString("utf8"));
     const relativePath = relative(repoRoot, path);
     const introduced = introducingCommit(repoRoot, relativePath);
+    const firstCommit = firstRecordingCommit(repoRoot, relativePath) ?? introduced;
+    const initial = firstCommit ? jsonAt(repoRoot, firstCommit, relativePath) : null;
     return {
       ...value,
+      initial_status: initial?.status ?? value.status,
       path: relativePath,
       object: gitObject(repoRoot, relativePath),
       blob_sha256: createHash("sha256").update(rawBytes).digest("hex"),
@@ -371,8 +374,10 @@ function signedRecordProblems(record, repoRoot, registry, { isHistoricalPredeces
   }
   const signed = verifySignedCommit(repoRoot, record.introducing_commit, principal);
   if (signed.verified) return [];
-  const code = isHistoricalPredecessor ? "historical-signature-invalid" : "invalid-signature";
-  return [diagnostic(code, record.path, signed.reason ?? record.id)];
+  if (isHistoricalPredecessor) {
+    return [diagnostic("historical-signature-invalid", record.path, signed.reason ?? record.id)];
+  }
+  return [diagnostic("invalid-signature", record.path, signed.reason ?? record.id)];
 }
 
 function proposalBindingProblems(record, repoRoot) {

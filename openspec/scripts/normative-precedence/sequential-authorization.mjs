@@ -101,27 +101,31 @@ function checkCommitAncestry(record, predecessor, isAncestor) {
   return diagnostics;
 }
 
+function missingSupersessionDiagnostic(record) {
+  return diagnostic(
+    "missing-supersession-binding",
+    record.path,
+    `Successor record "${record.id}" carries a null or incomplete supersession binding`
+  );
+}
+
+function missingPredecessorDiagnostic(record, binding) {
+  return diagnostic(
+    "predecessor-binding-mismatch",
+    record.path,
+    `Predecessor record with ID "${binding.predecessor_id}" does not exist`
+  );
+}
+
 /**
  * Validates supersession preconditions linking a successor record to its predecessor.
  */
 export function validatePredecessorBinding(record, recordsById, { isAncestor = null } = {}) {
   if (!Object.hasOwn(record, "supersession")) return [];
   const binding = record.supersession;
-  if (!hasCompleteSupersessionBinding(binding)) {
-    return [diagnostic(
-      "missing-supersession-binding",
-      record.path,
-      `Successor record "${record.id}" carries a null or incomplete supersession binding`
-    )];
-  }
+  if (!hasCompleteSupersessionBinding(binding)) return [missingSupersessionDiagnostic(record)];
   const predecessor = recordsById.get(binding.predecessor_id);
-  if (!predecessor) {
-    return [diagnostic(
-      "predecessor-binding-mismatch",
-      record.path,
-      `Predecessor record with ID "${binding.predecessor_id}" does not exist`
-    )];
-  }
+  if (!predecessor) return [missingPredecessorDiagnostic(record, binding)];
   return [
     ...checkNamespaceAndOperation(record, predecessor, binding),
     ...checkPathBlobAndCommit(record, predecessor, binding),
@@ -297,12 +301,23 @@ function findRevocationError(records) {
 }
 
 function findStatusMutationError(records) {
-  const mutated = records.find((record) => record.status && record.status !== "CURRENT");
+  const mutated = records.find((record) =>
+    record.initial_status === "CURRENT" && record.status && record.status !== "CURRENT");
   if (!mutated) return null;
   return [diagnostic(
     "historical-status-mutation",
     mutated.path ?? "",
     `Authorization record "${mutated.id}" carries mutated non-CURRENT status "${mutated.status}"`
+  )];
+}
+
+function findInactiveStatusError(records) {
+  const inactive = records.find((record) => record.status && record.status !== "CURRENT");
+  if (!inactive) return null;
+  return [diagnostic(
+    "authorization-inactive",
+    inactive.path ?? "",
+    `Authorization record "${inactive.id}" is inactive with status "${inactive.status}"`
   )];
 }
 
@@ -379,7 +394,7 @@ export function resolveEffectiveAuthority(graph, { isAncestor = null } = {}) {
   if (revocationError) {
     return { effective: null, chain: [], diagnostics: revocationError };
   }
-  const statusError = findStatusMutationError(graph.records);
+  const statusError = findStatusMutationError(graph.records) ?? findInactiveStatusError(graph.records);
   if (statusError) {
     return { effective: null, chain: [], diagnostics: statusError };
   }
@@ -410,18 +425,20 @@ function pathMatchesScope(path, scopePatterns) {
   return scopePatterns.some((pattern) => authorizedPathMatches(path, pattern));
 }
 
-function intervalViolationCode(kind, singleRootCode) {
-  if (kind === "root") return "retroactive-scope-violation";
-  if (kind === "successor") return "successor-scope-violation";
-  return singleRootCode;
+function classifyIntervalViolation(path, index, activeChain, fallbackCode) {
+  const inLaterScope = activeChain.slice(index + 1).some((auth) => pathMatchesScope(path, auth.scope_paths));
+  if (inLaterScope) return "retroactive-scope-violation";
+  const inEarlierScope = activeChain.slice(0, index).some((auth) => pathMatchesScope(path, auth.scope_paths));
+  if (inEarlierScope) return "successor-scope-violation";
+  return fallbackCode;
 }
 
-function checkCommitScope(entry, singleRootCode, diagnostics) {
-  const { commit, activeAuth, kind } = entry;
+function checkCommitScope(entry, activeChain, singleRootCode, diagnostics) {
+  const { commit, activeAuth, index, kind } = entry;
   const paths = commit.changed_paths || [];
   const unauthorized = paths.filter((path) => !pathMatchesScope(path, activeAuth.scope_paths));
-  const code = intervalViolationCode(kind, singleRootCode);
   for (const path of unauthorized) {
+    const code = classifyIntervalViolation(path, index, activeChain, singleRootCode);
     const message = kind
       ? `Path "${path}" in ${kind} interval commit "${commit.hash}" not covered by ${kind} scope`
       : `Path "${path}" in commit "${commit.hash}" outside root authorization scope`;
@@ -464,6 +481,7 @@ function partitionCommitsByAncestry(commits, activeChain, isAncestor) {
     entries.push({
       commit,
       activeAuth: activeChain[index],
+      index,
       kind: intervalKindForIndex(index, activeChain.length)
     });
   }
@@ -484,6 +502,7 @@ function partitionCommitsLinearly(commits, activeChain) {
     entries.push({
       commit,
       activeAuth: activeChain[activeIndex],
+      index: activeIndex,
       kind: intervalKindForIndex(activeIndex, activeChain.length)
     });
   }
@@ -503,7 +522,7 @@ export function evaluateCommitIntervals(commits, rootAuth, successorAuth = null,
     : partitionCommitsLinearly(commits, activeChain);
   const diagnostics = [];
   for (const entry of entries) {
-    checkCommitScope(entry, diagnosticCode, diagnostics);
+    checkCommitScope(entry, activeChain, diagnosticCode, diagnostics);
   }
   return diagnostics;
 }
