@@ -210,6 +210,25 @@ if (result.kind === "admitted" || result.kind === "persisted") {
 const counters = ingress.metrics();
 ```
 
+A body may also be a byte stream: any `AsyncIterable<Uint8Array>`, such as an HTTP request. The
+ingress opens it only after authentication succeeds, and reads it only up to the contract's
+`event_max_bytes`. The first chunk past the limit ends the read with `COLLECTOR_SIZE_EXCEEDED`, and the
+stream is released through its iterator's `return`, never drained. Bytes that are not UTF-8 are a
+malformed body, and so is a chunk that is not a `Uint8Array`: a request with `setEncoding(...)` yields
+text chunks, so leave its encoding unset. The same bytes give the same outcome as text. A stream that
+fails while it is read rejects the `submit()` promise with its own error, because no whole submission
+arrived. The ingress sets no read deadline: the caller bounds how long a stream may take, as an HTTP
+server's request timeout does.
+
+```ts
+import type { IncomingMessage } from "node:http";
+
+async function submitRequest(request: IncomingMessage, credential: string) {
+  // An iterator that does not destroy the socket when the read stops early, so a 413 can still be sent.
+  return ingress.submit({ credentials: { credential }, body: request.iterator({ destroyOnReturn: false }) });
+}
+```
+
 ## Verification
 
 ```sh

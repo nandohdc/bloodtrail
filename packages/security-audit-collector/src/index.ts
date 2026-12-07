@@ -42,6 +42,7 @@ export type {
   ParseFunction,
   PersistedAdmission,
   Submission,
+  SubmissionBody,
   ValidateFunction,
 } from "./ingress.js";
 export type { Acknowledgment } from "./deduplication.js";

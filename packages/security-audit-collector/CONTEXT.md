@@ -20,3 +20,14 @@ _Avoid_: duplicate event, retry
 The collector's rejection of a submission that reuses a live identity with any different content, a
 different retry attempt included.
 _Avoid_: duplicate, retry
+
+**Live PoC**:
+The proof of concept on AWS in which one business application sends real `authentication.succeeded`,
+`authentication.failed` and `session.created` events to the collector server. It processes real data, so
+it is production as far as data protection is concerned, whatever it is called.
+_Avoid_: pilot, demo, staging
+
+**Local PoC**:
+The same image and manifests as the live PoC, run on LocalStack-emulated AWS with synthetic events only.
+It proves the wiring, not IAM token validation or TLS enforcement, which the emulator does not check.
+_Avoid_: local live PoC, staging

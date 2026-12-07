@@ -95,6 +95,17 @@ again. The ordering rule would then live in two places, and the library could no
 - **A second async port beside the sync one.** It would leave two persistence paths, each with its own
   duplicate semantics.
 
+Stream handling, minor choices made under #978:
+- **Malformed bodies.** A body that is neither text nor a byte stream, a chunk that is not bytes, or bytes
+  that are not UTF-8 is a malformed body, rejected at the parse stage.
+- **Byte-order mark.** A leading byte-order mark is kept, as it is in a text body, so both forms of the
+  same bytes reach the parser identically.
+- **A failing stream.** A stream that fails while it is read rejects the `submit()` promise with the
+  stream's own error and counts nothing. No whole submission arrived, and the caller owns the transport
+  failure, such as a client abort.
+- **Text stays synchronous.** A text body is received without awaiting, so its stage order, and the
+  order of re-entrant submissions, is exactly that of the synchronous ingress.
+
 ### D3. A deployment may declare the retention classes it stores
 
 `storage.storedRetentionClasses` is an optional non-empty subset of `operational_short`,
