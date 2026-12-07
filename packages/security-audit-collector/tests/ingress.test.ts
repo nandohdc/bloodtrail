@@ -480,6 +480,7 @@ test("T1 — a stream body is opened only after authentication succeeds", async 
   const ingress = new CollectorIngress({ authenticator: new SyntheticFixtureAuthenticator([FIXTURE_TOKEN]) });
   const unauthenticated = [
     { credentials: undefined, code: "COLLECTOR_AUTH_MISSING" },
+    { credentials: 42, code: "COLLECTOR_AUTH_MALFORMED" },
     { credentials: { credential: "wrong-token" }, code: "COLLECTOR_AUTH_REJECTED" },
   ];
   for (const { credentials, code } of unauthenticated) {
@@ -569,6 +570,7 @@ test("T4 — a stream that is not UTF-8 bytes is a malformed body, rejected at t
     ["invalid UTF-8", instrumentedStream([utf8('{"a":"'), new Uint8Array([0xff, 0xfe]), utf8('"}')]).body],
     ["a chunk that is not bytes", instrumentedStream([utf8("{"), "}" as unknown as Uint8Array]).body],
     ["neither text nor a stream", { not: "a stream" }],
+    ["non-callable asyncIterator", { [Symbol.asyncIterator]: 42 }],
   ];
   for (const [label, body] of malformedBodies) {
     const result = await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: body as Submission["body"] });

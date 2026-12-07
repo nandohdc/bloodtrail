@@ -339,7 +339,11 @@ async function receiveStream(body: unknown): Promise<ReceivedBody> {
 }
 
 function isByteStream(value: unknown): value is AsyncIterable<unknown> {
-  return typeof value === "object" && value !== null && Symbol.asyncIterator in value;
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    typeof (value as { readonly [Symbol.asyncIterator]?: unknown })[Symbol.asyncIterator] === "function"
+  );
 }
 
 // A chunk must be a Uint8Array. The type tag, unlike `instanceof`, also accepts
