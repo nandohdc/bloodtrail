@@ -10,7 +10,6 @@ import {
   type IngressResult,
   type Submission,
 } from "../dist/index.js";
-import { EVENT_MAX_BYTES } from "../dist/bounds.js";
 
 // The nine arms (E1–E8 + N0) from the committed #107 plan. Every arm goes
 // through the public submit() surface; E2's ordering assertion instruments
@@ -168,7 +167,7 @@ test("E5 — a body over the derived event_max_bytes bound is rejected before pa
 
 test("E5b — a body exactly at the derived bound passes the size stage", async () => {
   const { ingress } = ingressWithCountingParse();
-  const padded = paddedBody(EVENT_MAX_BYTES);
+  const padded = paddedBody(65_536);
   const result = await ingress.submit(authenticated(padded));
   // The padded fixture is structurally invalid (string max), so this asserts
   // the size stage passed and the schema stage rejected it — the size stage
@@ -513,12 +512,12 @@ test("T2 — an oversized stream is read only until it crosses the size limit, t
     kind: "rejected",
     diagnostic: { code: DIAGNOSTIC_CODES.SIZE_EXCEEDED, category: "size", path: "/" },
   });
-  assert.equal(endless.pulled(), Math.floor(EVENT_MAX_BYTES / chunkBytes) + 1, "the crossing chunk is the last one read");
+  assert.equal(endless.pulled(), 5, "the crossing chunk is the last one read (4 x 16_384 = 65_536, 5th crosses)");
   assert.equal(endless.released(), true, "the stream is released, never drained");
   assert.equal(ingress.metrics().rejectedSize, 1);
 
   // Null control: a stream of exactly the limit is read whole, passes the size stage and is not released early.
-  const exact = instrumentedStream([utf8(paddedBody(EVENT_MAX_BYTES))]);
+  const exact = instrumentedStream([utf8(paddedBody(65_536))]);
   const result = await ingress.submit({ credentials: { credential: FIXTURE_TOKEN }, body: exact.body });
   assert.equal(result.kind, "rejected");
   assert.equal((result as Extract<IngressResult, { kind: "rejected" }>).diagnostic.category, "validation");
@@ -545,8 +544,8 @@ test("T3 — a text body and a stream of the same bytes give the same outcome", 
     ["malformed JSON", "{not json"],
     ["schema-invalid event", bodyWithEvent({ id: "bad" })],
     ["unsupported version", JSON.stringify({ ...VALID_EVENT, schema: { name: "security-audit-event", version: "9.9.9" } })],
-    ["exactly the size limit", paddedBody(EVENT_MAX_BYTES)],
-    ["one byte past the size limit", paddedBody(EVENT_MAX_BYTES + 1)],
+    ["exactly the size limit", paddedBody(65_536)],
+    ["one byte past the size limit", paddedBody(65_537)],
     ["leading byte-order mark", `﻿${validBody()}`],
     ["empty body", ""],
   ];
