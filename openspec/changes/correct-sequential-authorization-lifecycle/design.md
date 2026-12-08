@@ -160,7 +160,7 @@ main ──●──────────────────────
 ```
 
 - Task 1.6 (the owner's signed root `IMPLEMENT` authority commit $C_A$) and task 4.3 (the owner's exact-byte
-  review) are withdrawn (see "Owner decisions: no root authority, no task 4.3, and unsigned fold after S3"
+  review) are withdrawn (see "Owner decisions: no root authority, no task 4.3, and signature removal (2026-11-24 and 2026-11-29)"
   below). The implementation branch is therefore cut directly from current `main`, with no preceding $C_A$
   commit, and lands by merge commit (parent 1 = the `main` tip, parent 2 = the implementation head).
 - If `main` moves before merge, the implementation head is rebuilt on current `main` and re-verified.
@@ -209,47 +209,61 @@ are established, testing:
 - Mismatched predecessor attributes: ID, path, blob hash, commit SHA (`NC-SEQ-006` to `009`)
 - Cross-change or cross-operation supersession attempts (`NC-SEQ-010` to `011`)
 - Graph violations: self-supersession, 2-cycles, 3-cycles, forks, disconnected roots (`NC-SEQ-012` to `016`)
-- Boundary violations: non-ancestor parent, non-descendant parent, dirty tree (`NC-SEQ-017` to `019`)
+- Boundary violations: diverged non-parent boundary anchor, non-descendant boundary anchor, missing `boundary_parent` (`NC-SEQ-017` to `019`)
 - Interval scope leaks: predecessor path in successor interval, successor path in predecessor interval (`NC-SEQ-020` to `021`)
 - Non-dedicated introducing commits (touching > 1 path) (`NC-SEQ-022` to `023`)
-- Tampered historical blobs or invalid historical signatures (`NC-SEQ-024` to `025`)
+- Tampered historical blobs, rogue-key historical signatures, and unauthorized chain principal/role (`NC-SEQ-024` to `025`)
 
 All 25 controls and all 14 repository tests, `SEQ-T004` included, live in the controls module. The mutation
 runner pairs each mutant with exactly one control row, so the fixture
 `revision-3-negative-controls.json` lists one killing control per mutant; it is a pairing table, not the full
 control inventory. The runner is not changed.
 
-## Mutation Assurance (re-derived catalog, at least 47 in the campaign)
+## Mutation Assurance (re-derived catalog, 59 in the campaign)
 
-The catalog below is the planning-time catalog. The implemented catalog is re-derived from the bytes
-actually implemented, and the design table is rewritten to match it in the implementation change:
+The implemented catalog is re-derived from the implemented bytes across `sequential-authorization.mjs`,
+`authorization-discovery.mjs`, and `model.mjs`:
 
-- it adds mutants for the production wiring of operation attribution and intervals;
+- it includes mutants for the C1 production wiring of operation attribution and discrete commit intervals,
+  the C2 active/successor signature check, chain principal/role validation, and the narrowed status-mutation
+  and interval-violation diagnostics;
 - `MUT-R3-005` and `MUT-R3-008` keep their anchors on `main`'s current `pin-sets.mjs`;
-- the total is whatever the re-derivation yields, at least 47, and `R3-T031`, `R3-T033` and `R3-T034` assert
-  that exact number.
+- the re-derived total is `N = 59` (33 baseline mutants + 26 sequential authorization mutants, `N ≥ 47`), and
+  `R3-T031`, `R3-T033` and `R3-T034` assert `59`.
 
-The required result is `EXPECTED = APPLIED = KILLED = N`, `NOT_APPLIED=0`, `SURVIVED=0`,
+The required result is `EXPECTED = APPLIED = KILLED = 59`, `NOT_APPLIED=0`, `SURVIVED=0`,
 `NULL_CONTROLS=CLEAN` and `RESTORATION=BYTE_IDENTICAL`.
 
-Planning-time catalog: 14 new mutants (`MUT-SEQ-001` to `MUT-SEQ-014`) verify that the mechanism fails closed if any check is weakened:
-- `MUT-SEQ-001`: Bypass predecessor blob SHA-256 verification (killed by `NC-SEQ-008`, `SEQ-T005`)
-- `MUT-SEQ-002`: Bypass boundary anchor parent verification (killed by `NC-SEQ-017`, `SEQ-T006`)
-- `MUT-SEQ-003`: Permit non-dedicated introducing commit (killed by `NC-SEQ-022`, `SEQ-T004`)
-- `MUT-SEQ-004`: Skip signature verification on superseded historical records (killed by `NC-SEQ-025`, `SEQ-T013`)
-- `MUT-SEQ-005`: Trust embedded status without topological derivation (killed by `NC-SEQ-016`, `SEQ-T002`)
-- `MUT-SEQ-006`: Allow cross-operation supersession (killed by `NC-SEQ-011`, `SEQ-T005`)
-- `MUT-SEQ-007`: Disable cycle detection in DAG traversal (killed by `NC-SEQ-013`, `SEQ-T010`)
-- `MUT-SEQ-008`: Disable self-supersession check (killed by `NC-SEQ-012`, `SEQ-T009`)
-- `MUT-SEQ-009`: Allow multiple active leaves (killed by `NC-SEQ-015`, `SEQ-T002`)
-- `MUT-SEQ-010`: Evaluate scope as union across intervals instead of discrete intervals (killed by `NC-SEQ-020`, `SEQ-T011`)
-- `MUT-SEQ-011`: Bypass predecessor introducing commit match (killed by `NC-SEQ-009`, `SEQ-T005`)
-- `MUT-SEQ-012`: Bypass predecessor path match (killed by `NC-SEQ-007`, `SEQ-T005`)
-- `MUT-SEQ-013`: Permit `RESOLVE_DEBT` commits to be checked under `IMPLEMENT` scope (killed by `07-t3-debt-immunity`)
-- `MUT-SEQ-014`: Accept unverified leaf if graph traversal reaches terminal node (killed by `NC-SEQ-024`, `SEQ-T007`)
+Re-derived sequential catalog: 26 mutants (`MUT-SEQ-001` to `MUT-SEQ-026`), paired 1:1 in
+`revision-3-negative-controls.json`:
+- `MUT-SEQ-001`: Bypass null/incomplete `supersession` binding check (paired row `NC-SEQ-001`, killed by `NC-SEQ-001`)
+- `MUT-SEQ-002`: Bypass predecessor existence check (paired row `NC-SEQ-006`, killed by `NC-SEQ-006`)
+- `MUT-SEQ-003`: Bypass predecessor path match (paired row `NC-SEQ-007`, killed by `NC-SEQ-007`)
+- `MUT-SEQ-004`: Bypass predecessor blob SHA-256 verification (paired row `NC-SEQ-008`, killed by `NC-SEQ-008`)
+- `MUT-SEQ-005`: Bypass predecessor introducing commit SHA-1 match (paired row `NC-SEQ-009`, killed by `NC-SEQ-009`)
+- `MUT-SEQ-006`: Allow cross-change supersession (paired row `NC-SEQ-010`, killed by `NC-SEQ-010`)
+- `MUT-SEQ-007`: Allow cross-operation supersession (paired row `NC-SEQ-011`, killed by `NC-SEQ-011`)
+- `MUT-SEQ-008`: Disable self-supersession check (paired row `NC-SEQ-012`, killed by `NC-SEQ-012`)
+- `MUT-SEQ-009`: Disable cycle detection in DAG traversal (paired row `NC-SEQ-013`, killed by `NC-SEQ-013`)
+- `MUT-SEQ-010`: Allow forked successor topology / multiple leaves (paired row `NC-SEQ-015`, killed by `NC-SEQ-015`)
+- `MUT-SEQ-011`: Bypass mandatory DAG routing for `SCHEMA_JSON` records and fall back to `CURRENT` count (paired row `NC-SEQ-016`, killed by `NC-SEQ-016`)
+- `MUT-SEQ-012`: Bypass `boundary_parent` sole-parent commit match (paired row `NC-SEQ-017`, killed by `NC-SEQ-017`)
+- `MUT-SEQ-013`: Bypass `boundary_parent` descendant-of-predecessor ancestry check (paired row `NC-SEQ-018`, killed by `NC-SEQ-018`)
+- `MUT-SEQ-014`: Allow successor authorization omitting `boundary_parent` (paired row `NC-SEQ-019`, killed by `NC-SEQ-019`)
+- `MUT-SEQ-015`: Evaluate predecessor interval $(C_A, P_B]$ against successor scope instead of discrete predecessor scope (paired row `NC-SEQ-020`, killed by `NC-SEQ-020`)
+- `MUT-SEQ-016`: Evaluate post-$C_B$ / merged-side-branch commits against predecessor scope (paired row `NC-SEQ-021`, killed by `NC-SEQ-021`)
+- `MUT-SEQ-017`: Permit non-dedicated multi-path introducing commit (paired row `NC-SEQ-022`, killed by `NC-SEQ-022`)
+- `MUT-SEQ-018`: Bypass historical predecessor byte-tamper and status-mutation detection (paired row `NC-SEQ-024`, killed by `NC-SEQ-024`)
+- `MUT-SEQ-019`: Skip cryptographic signature verification on superseded historical predecessor (paired row `NC-SEQ-025`, killed by `NC-SEQ-025`)
+- `MUT-SEQ-020`: Skip cryptographic signature verification on active/successor authorization, correction C2 (paired row `NC-SEQ-C2-001`, killed by `SEQ-T004`)
+- `MUT-SEQ-021`: Bypass `RESOLVE_DEBT` commit attribution immunity in `model.mjs`, correction C1 (paired row `NC-SEQ-C1-001`, killed by `SEQ-T014`)
+- `MUT-SEQ-022`: Bypass production `intervalScopeDiagnostics` in `model.mjs` and fall back to flat leaf scope, correction C1 (paired row `NC-SEQ-C1-002`, killed by `SEQ-T011`)
+- `MUT-SEQ-023`: Bypass revocation lineage termination (paired row `NC-SEQ-REV-001`, killed by `NC-SEQ-024`)
+- `MUT-SEQ-024`: Accept non-`CURRENT` status at issuance instead of failing closed with `authorization-inactive` (paired row `NC-SEQ-NAR-001`, killed by `SEQ-T008`)
+- `MUT-SEQ-025`: Mislabel non-successor alien paths in predecessor interval as `retroactive-scope-violation` (paired row `NC-SEQ-NAR-002`, killed by `SEQ-T011`)
+- `MUT-SEQ-026`: Bypass principal `authority_role` membership check across predecessor and successor chain records (paired row `NC-SEQ-ROLE-001`, killed by `NC-SEQ-025`)
 
-Planning-time total: 33 baseline mutants + 14 sequential authorization mutants = 47 mutants. The
-implemented total is the re-derived number described above.
+Implemented total: 33 baseline mutants + 26 sequential authorization mutants = 59 mutants.
 
 ## Legacy Compatibility & Bootstrap Proof
 
