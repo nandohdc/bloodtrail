@@ -58,6 +58,7 @@
     {"id":"MUT-SEQ-022","target_path":"openspec/scripts/normative-precedence/model.mjs","anchor":"const scopeViolations = commits.length === 0","replacement":"const scopeViolations = true","control_pattern":"SEQ-T011"},
     {"id":"MUT-SEQ-023","target_path":"openspec/scripts/normative-precedence/sequential-authorization.mjs","anchor":"const revoked = records.find((record) => record.status === \"REVOKED\");","replacement":"const revoked = null;","control_pattern":"NC-SEQ-024"},
     {"id":"MUT-SEQ-024","target_path":"openspec/scripts/normative-precedence/sequential-authorization.mjs","anchor":"const inactive = records.find((record) => record.status && record.status !== \"CURRENT\");","replacement":"const inactive = null;","control_pattern":"SEQ-T008"},
-    {"id":"MUT-SEQ-025","target_path":"openspec/scripts/normative-precedence/sequential-authorization.mjs","anchor":"const inLaterScope = activeChain.slice(index + 1).some((auth) => pathMatchesScope(path, auth.scope_paths));","replacement":"const inLaterScope = index < activeChain.length - 1;","control_pattern":"SEQ-T011"}
+    {"id":"MUT-SEQ-025","target_path":"openspec/scripts/normative-precedence/sequential-authorization.mjs","anchor":"const inLaterScope = activeChain.slice(index + 1).some((auth) => pathMatchesScope(path, auth.scope_paths));","replacement":"const inLaterScope = index < activeChain.length - 1;","control_pattern":"SEQ-T011"},
+    {"id":"MUT-SEQ-026","target_path":"openspec/scripts/normative-precedence/authorization-discovery.mjs","anchor":"if (!principal || !principal.roles?.includes(record.authority_role)) {","replacement":"if (!principal) {","control_pattern":"NC-SEQ-025"}
   ]
 }

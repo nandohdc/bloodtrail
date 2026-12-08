@@ -58,6 +58,7 @@
     {"id":"NC-SEQ-C1-002","test_pattern":"SEQ-T011","expected_code":"retroactive-scope-violation"},
     {"id":"NC-SEQ-REV-001","test_pattern":"NC-SEQ-024","expected_code":"authorization-lineage-revoked"},
     {"id":"NC-SEQ-NAR-001","test_pattern":"SEQ-T008","expected_code":"authorization-inactive"},
-    {"id":"NC-SEQ-NAR-002","test_pattern":"SEQ-T011","expected_code":"apply-scope-exceeded"}
+    {"id":"NC-SEQ-NAR-002","test_pattern":"SEQ-T011","expected_code":"apply-scope-exceeded"},
+    {"id":"NC-SEQ-ROLE-001","test_pattern":"NC-SEQ-025","expected_code":"authorization-authority-invalid"}
   ]
 }
