@@ -209,31 +209,32 @@ are established, testing:
 - Mismatched predecessor attributes: ID, path, blob hash, commit SHA (`NC-SEQ-006` to `009`)
 - Cross-change or cross-operation supersession attempts (`NC-SEQ-010` to `011`)
 - Graph violations: self-supersession, 2-cycles, 3-cycles, forks, disconnected roots (`NC-SEQ-012` to `016`)
-- Boundary violations: non-ancestor parent, non-descendant parent, dirty tree (`NC-SEQ-017` to `019`)
+- Boundary violations: diverged non-parent boundary anchor, non-descendant boundary anchor, missing `boundary_parent` (`NC-SEQ-017` to `019`)
 - Interval scope leaks: predecessor path in successor interval, successor path in predecessor interval (`NC-SEQ-020` to `021`)
 - Non-dedicated introducing commits (touching > 1 path) (`NC-SEQ-022` to `023`)
-- Tampered historical blobs or invalid historical signatures (`NC-SEQ-024` to `025`)
+- Tampered historical blobs, rogue-key historical signatures, and unauthorized chain principal/role (`NC-SEQ-024` to `025`)
 
 All 25 controls and all 14 repository tests, `SEQ-T004` included, live in the controls module. The mutation
 runner pairs each mutant with exactly one control row, so the fixture
 `revision-3-negative-controls.json` lists one killing control per mutant; it is a pairing table, not the full
 control inventory. The runner is not changed.
 
-## Mutation Assurance (re-derived catalog, 58 in the campaign)
+## Mutation Assurance (re-derived catalog, 59 in the campaign)
 
 The implemented catalog is re-derived from the implemented bytes across `sequential-authorization.mjs`,
 `authorization-discovery.mjs`, and `model.mjs`:
 
 - it includes mutants for the C1 production wiring of operation attribution and discrete commit intervals,
-  the C2 active/successor signature check, and the narrowed status-mutation and interval-violation diagnostics;
+  the C2 active/successor signature check, chain principal/role validation, and the narrowed status-mutation
+  and interval-violation diagnostics;
 - `MUT-R3-005` and `MUT-R3-008` keep their anchors on `main`'s current `pin-sets.mjs`;
-- the re-derived total is `N = 58` (33 baseline mutants + 25 sequential authorization mutants, `N ≥ 47`), and
-  `R3-T031`, `R3-T033` and `R3-T034` assert `58`.
+- the re-derived total is `N = 59` (33 baseline mutants + 26 sequential authorization mutants, `N ≥ 47`), and
+  `R3-T031`, `R3-T033` and `R3-T034` assert `59`.
 
-The required result is `EXPECTED = APPLIED = KILLED = 58`, `NOT_APPLIED=0`, `SURVIVED=0`,
+The required result is `EXPECTED = APPLIED = KILLED = 59`, `NOT_APPLIED=0`, `SURVIVED=0`,
 `NULL_CONTROLS=CLEAN` and `RESTORATION=BYTE_IDENTICAL`.
 
-Re-derived sequential catalog: 25 mutants (`MUT-SEQ-001` to `MUT-SEQ-025`), paired 1:1 in
+Re-derived sequential catalog: 26 mutants (`MUT-SEQ-001` to `MUT-SEQ-026`), paired 1:1 in
 `revision-3-negative-controls.json`:
 - `MUT-SEQ-001`: Bypass null/incomplete `supersession` binding check (paired row `NC-SEQ-001`, killed by `NC-SEQ-001`)
 - `MUT-SEQ-002`: Bypass predecessor existence check (paired row `NC-SEQ-006`, killed by `NC-SEQ-006`)
@@ -260,8 +261,9 @@ Re-derived sequential catalog: 25 mutants (`MUT-SEQ-001` to `MUT-SEQ-025`), pair
 - `MUT-SEQ-023`: Bypass revocation lineage termination (paired row `NC-SEQ-REV-001`, killed by `NC-SEQ-024`)
 - `MUT-SEQ-024`: Accept non-`CURRENT` status at issuance instead of failing closed with `authorization-inactive` (paired row `NC-SEQ-NAR-001`, killed by `SEQ-T008`)
 - `MUT-SEQ-025`: Mislabel non-successor alien paths in predecessor interval as `retroactive-scope-violation` (paired row `NC-SEQ-NAR-002`, killed by `SEQ-T011`)
+- `MUT-SEQ-026`: Bypass principal `authority_role` membership check across predecessor and successor chain records (paired row `NC-SEQ-ROLE-001`, killed by `NC-SEQ-025`)
 
-Implemented total: 33 baseline mutants + 25 sequential authorization mutants = 58 mutants.
+Implemented total: 33 baseline mutants + 26 sequential authorization mutants = 59 mutants.
 
 ## Legacy Compatibility & Bootstrap Proof
 
