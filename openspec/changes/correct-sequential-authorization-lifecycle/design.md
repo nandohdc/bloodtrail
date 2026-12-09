@@ -271,8 +271,9 @@ Implemented total: 33 baseline mutants + 26 sequential authorization mutants = 5
    The `supersession` field is optional (`type: ["object", "null"]`, default `null`).
 2. **Bootstrap Proof**: Pre-R5 discovery scans authorizations within change directories. On `main` at
    `691aa69` this change has none: its `authorizations/` directory holds only the Option A restoration
-   pointer, which grants nothing. Discovery loads it as a record, but it carries no `operation` or `status`, so no
-   selection counts it. Because task 1.6 is withdrawn, this change carries no `IMPLEMENT` authorization record of
+   pointer, which grants nothing. Discovery loads it as a record, but it carries no `status`, and its `operation`
+   (`RESTORATION_IMPLEMENT`) is not one the record schema allows or any checker asks for, so no selection counts it.
+   Because task 1.6 is withdrawn, this change carries no `IMPLEMENT` authorization record of
    its own, so discovery leaves its `change-governance` delta `PROPOSED_CANDIDATE_DELTA` (`authorized: false`)
    through Phases M1–M3; pre-R5 discovery bootstrap compatibility is validated on existing root records (task 1.3).
    When `#1004` (steps S1–S3) replaces signature checks with unsigned quote-and-link records, G6's unsigned
