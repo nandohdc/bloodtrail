@@ -31,11 +31,12 @@ runtime-gates:
 	npm run validate --prefix packages/security-audit-sdk-node
 	npm run validate --prefix packages/client-evidence-browser
 	npm run validate --prefix packages/security-audit-collector
+	npm run validate --prefix packages/security-audit-collector-server
 	npm run validate --prefix contracts/security-audit
 	node --test contracts/client-evidence-envelope/tests/*.test.mjs
 	npm run lint --prefix research/browser-telemetry && npm test --prefix research/browser-telemetry
 	@echo "Product test loop passed across every declared workspace ($(COST_RUNTIME_GATES))."
-	@echo "Notice: Full governance-gate chains ($(COST_GOVERNANCE_GATES)) were NOT run. Run 'make governance-gates' before pushing."
+	@echo "Notice: PostgreSQL suites in packages/security-audit-collector-server are NOT run unless COLLECTOR_TEST_PG_URL is set. Full governance-gate chains ($(COST_GOVERNANCE_GATES)) were NOT run. Run 'make governance-gates' before pushing."
 
 governance-gates:
 	@echo "Running full governance-gate chains ($(COST_GOVERNANCE_GATES) across workspaces; dominant cost is SDK gate mutation testing, test:verification)..."
@@ -43,6 +44,19 @@ governance-gates:
 	npm run validate --prefix packages/security-audit-sdk-node
 	npm run validate --prefix packages/client-evidence-browser
 	npm run validate --prefix packages/security-audit-collector
+	@if [ -n "$$COLLECTOR_TEST_PG_URL" ]; then \
+	  npm run validate --prefix packages/security-audit-collector-server; \
+	else \
+	  cid=$$(docker run -d --rm --tmpfs /var/lib/postgresql/data:rw -e POSTGRES_HOST_AUTH_METHOD=trust -p 127.0.0.1:55432:5432 postgres:17) || exit 1; \
+	  trap "docker stop $$cid >/dev/null 2>&1 || true" EXIT; \
+	  ready=0; \
+	  for i in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 19 20 21 22 23 24 25 26 27 28 29 30; do \
+	    if docker exec "$$cid" pg_isready -U postgres >/dev/null 2>&1; then ready=1; break; fi; \
+	    sleep 1; \
+	  done; \
+	  test "$$ready" = 1 && \
+	  COLLECTOR_TEST_PG_URL="postgres://postgres@127.0.0.1:55432/postgres" npm run validate --prefix packages/security-audit-collector-server; \
+	fi
 	npm run validate --prefix contracts/security-audit
 	node --test contracts/client-evidence-envelope/tests/*.test.mjs
 	npm run lint --prefix research/browser-telemetry && npm test --prefix research/browser-telemetry
@@ -52,18 +66,18 @@ sdk:
 	@echo "Running SDK product loop ($(COST_SDK))..."
 	npm run test:matrix --prefix packages/security-audit-sdk-core
 	npm run validate --prefix packages/security-audit-sdk-node
-	@echo "Notice: Partial run completed. Exercised SDK product loop only; packages/client-evidence-browser, packages/security-audit-collector, contracts/security-audit and research/browser-telemetry were NOT run."
+	@echo "Notice: Partial run completed. Exercised SDK product loop only; packages/client-evidence-browser, packages/security-audit-collector, packages/security-audit-collector-server, contracts/security-audit and research/browser-telemetry were NOT run."
 
 contract:
 	@echo "Running contract validation ($(COST_CONTRACT))..."
 	npm run validate --prefix contracts/security-audit
 	node --test contracts/client-evidence-envelope/tests/*.test.mjs
-	@echo "Notice: Partial run completed. Exercised contract workspace only; packages/security-audit-sdk-core, packages/security-audit-sdk-node, packages/client-evidence-browser, packages/security-audit-collector, and research/browser-telemetry were NOT run."
+	@echo "Notice: Partial run completed. Exercised contract workspace only; packages/security-audit-sdk-core, packages/security-audit-sdk-node, packages/client-evidence-browser, packages/security-audit-collector, packages/security-audit-collector-server, and research/browser-telemetry were NOT run."
 
 research:
 	@echo "Running research harness checks ($(COST_RESEARCH))..."
 	npm run lint --prefix research/browser-telemetry && npm test --prefix research/browser-telemetry
-	@echo "Notice: Partial run completed. Exercised research workspace only; packages/security-audit-sdk-core, packages/security-audit-sdk-node, packages/client-evidence-browser, packages/security-audit-collector, and contracts/security-audit were NOT run."
+	@echo "Notice: Partial run completed. Exercised research workspace only; packages/security-audit-sdk-core, packages/security-audit-sdk-node, packages/client-evidence-browser, packages/security-audit-collector, packages/security-audit-collector-server, and contracts/security-audit were NOT run."
 
 help:
 	@echo "Bloodtrail command surface (delegating to workspace scripts):"

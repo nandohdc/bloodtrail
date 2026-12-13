@@ -31,6 +31,7 @@ It deliberately does **not** touch any `package.json`:
 | `packages/security-audit-sdk-node` | `0.4.0` | the same freeze, asserted by its own `compatibility.json` (`frozen-not-published`); the public API is frozen under #111 and widens only through a governed change |
 | `packages/client-evidence-browser` | `0.1.0` | frozen until an explicit owner release authorization; non-production browser evidence collection package (#124) |
 | `packages/security-audit-collector` | `0.1.0` | frozen until an explicit owner release authorization; its own `compatibility.json` asserts this value (`bounded-collector-candidate-not-published`) |
+| `packages/security-audit-collector-server` | `0.1.0` | frozen until an explicit owner release authorization; private, UNLICENSED deployable collector service governed by `add-collector-live-poc-deployment` (#973, #979) |
 | `contracts/security-audit` | `1.0.0` | the separate `security-audit-event-contract` governance process; a protected prefix that `test:changed-paths` refuses to write. Deliberately **independent of the canonical schema version**, which is `2.1.0` |
 | `research/browser-telemetry` | `0.0.0-research` | investigation artifact, never released |
 

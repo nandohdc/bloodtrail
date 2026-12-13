@@ -13,6 +13,7 @@ export const DECLARED_PACKAGES = Object.freeze([
   "packages/security-audit-sdk-core/package.json",
   "packages/security-audit-sdk-node/package.json",
   "packages/security-audit-collector/package.json",
+  "packages/security-audit-collector-server/package.json",
   "research/browser-telemetry/package.json",
 ]);
 
@@ -112,6 +113,12 @@ export function makeRecipeFor(makefileText, target) {
   return recipe.join("\n");
 }
 
+/** True when `text` names `workspace` as a whole path token (not a prefix of another workspace like `-server`). */
+export function mentionsWorkspace(text, workspace) {
+  const escaped = workspace.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return new RegExp(`(?:^|[^\\w/-])${escaped}(?:$|[^\\w/-])`).test(text);
+}
+
 /**
  * Asserts that every declared workspace is actually invoked by each covering
  * `make` target.
@@ -143,7 +150,7 @@ export function assertMakefileCoverage(
       continue;
     }
     const commands = recipeCommandLines(recipe);
-    const uncovered = workspaces.filter((workspace) => !commands.includes(workspace));
+    const uncovered = workspaces.filter((workspace) => !mentionsWorkspace(commands, workspace));
     if (uncovered.length > 0) {
       failures.push(
         `[makefile-workspace-uncovered] '${target}' does not run: ${uncovered.join(", ")}`,
@@ -230,14 +237,14 @@ export function assertPartialTargetDisclosure(
     if (recipe === null) continue;
 
     const commands = recipeCommandLines(recipe);
-    const invoked = workspaces.filter((workspace) => commands.includes(workspace));
+    const invoked = workspaces.filter((workspace) => mentionsWorkspace(commands, workspace));
     if (invoked.length === 0 || invoked.length === workspaces.length) continue;
     partialTargets.push(target);
 
     const disclosure = recipeDisclosureLines(recipe);
     const skipped = workspaces.filter((workspace) => !invoked.includes(workspace));
-    const undisclosed = skipped.filter((workspace) => !disclosure.includes(workspace));
-    const misreported = invoked.filter((workspace) => disclosure.includes(workspace));
+    const undisclosed = skipped.filter((workspace) => !mentionsWorkspace(disclosure, workspace));
+    const misreported = invoked.filter((workspace) => mentionsWorkspace(disclosure, workspace));
 
     if (undisclosed.length > 0) {
       failures.push(
