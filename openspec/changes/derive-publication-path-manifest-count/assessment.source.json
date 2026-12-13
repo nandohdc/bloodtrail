@@ -1,0 +1,128 @@
+{
+  "schema_version": "1.1",
+  "change_id": "derive-publication-path-manifest-count",
+  "assessment_level": "abbreviated",
+  "decision": "direct_implementation",
+  "forces": [
+    "P-00 in publication-path-mutations.test.mjs hardcodes [3-6] tracked manifests, already bumped in #87, #107, and #124, blocking a 7th workspace under #979.",
+    "P-00 must fail closed if check-publication-path.mjs skips any tracked package manifest instead of matching a loose range.",
+    "packages/ is classified as governed_implementation, so checkOpenSpecAssociation requires an active change owning the test file."
+  ],
+  "applicability": {
+    "triggers_matched": [],
+    "full_trigger_absence_proof": "No full assessment trigger applies. This is one bounded correction to one verification test file (packages/security-audit-sdk-core/tests/verification/publication-path-mutations.test.mjs) under skip_specs: true. It introduces no new abstraction, module, class, or interface, changes no public API, production integration, lifecycle/state, concurrency, persistence, or security-sensitive runtime behavior, and touches no governance_core_path or canonical capability requirement.",
+    "material_capability_modification": false,
+    "capabilities": [
+      "security-audit-sdk-core"
+    ]
+  },
+  "owned_paths": [
+    "openspec/changes/derive-publication-path-manifest-count/.openspec.yaml",
+    "openspec/changes/derive-publication-path-manifest-count/assessment.json",
+    "openspec/changes/derive-publication-path-manifest-count/assessment.source.json",
+    "openspec/changes/derive-publication-path-manifest-count/design.md",
+    "openspec/changes/derive-publication-path-manifest-count/proposal.md",
+    "openspec/changes/derive-publication-path-manifest-count/tasks.md",
+    "packages/security-audit-sdk-core/tests/verification/publication-path-mutations.test.mjs"
+  ],
+  "candidate_approaches": [
+    {
+      "id": "approach-derive-tracked-manifest-count",
+      "kind": "direct_implementation",
+      "summary": "Derive the expected private tracked manifest count via git ls-files -z with a >= 3 floor in P-00 and add P-01 proving > 6 tracked manifests pass.",
+      "forces_addressed": [
+        "P-00 in publication-path-mutations.test.mjs hardcodes [3-6] tracked manifests, already bumped in #87, #107, and #124, blocking a 7th workspace under #979.",
+        "P-00 must fail closed if check-publication-path.mjs skips any tracked package manifest instead of matching a loose range.",
+        "packages/ is classified as governed_implementation, so checkOpenSpecAssociation requires an active change owning the test file."
+      ]
+    },
+    {
+      "id": "approach-bump-hardcoded-range-to-seven",
+      "kind": "alternative",
+      "summary": "Replace [3-6] with [3-7] in publication-path-mutations.test.mjs line 29 without deriving from tracked files or adding P-01.",
+      "forces_addressed": [
+        "P-00 in publication-path-mutations.test.mjs hardcodes [3-6] tracked manifests, already bumped in #87, #107, and #124, blocking a 7th workspace under #979."
+      ]
+    },
+    {
+      "id": "approach-relax-to-unbounded-digit",
+      "kind": "alternative",
+      "summary": "Replace [3-6] with [1-9]\\d* so any positive tracked manifest count satisfies P-00 without deriving the exact count.",
+      "forces_addressed": [
+        "P-00 in publication-path-mutations.test.mjs hardcodes [3-6] tracked manifests, already bumped in #87, #107, and #124, blocking a 7th workspace under #979."
+      ]
+    }
+  ],
+  "selected_approach_id": "approach-derive-tracked-manifest-count",
+  "rejected_alternative_ids": [
+    "approach-bump-hardcoded-range-to-seven",
+    "approach-relax-to-unbounded-digit"
+  ],
+  "rejection_reasons": {
+    "approach-bump-hardcoded-range-to-seven": {
+      "forces": [
+        "P-00 in publication-path-mutations.test.mjs hardcodes [3-6] tracked manifests, already bumped in #87, #107, and #124, blocking a 7th workspace under #979.",
+        "P-00 must fail closed if check-publication-path.mjs skips any tracked package manifest instead of matching a loose range."
+      ],
+      "reason": "A hardcoded [3-7] upper bound repeats manual churn on every added package and permits check-publication-path.mjs to skip up to four tracked manifests while passing P-00."
+    },
+    "approach-relax-to-unbounded-digit": {
+      "forces": [
+        "P-00 must fail closed if check-publication-path.mjs skips any tracked package manifest instead of matching a loose range."
+      ],
+      "reason": "An unbounded positive pattern accepts scanning only one manifest out of seven, removing regression protection against incomplete tracked-manifest scanning."
+    }
+  },
+  "selected_pattern_ids": [],
+  "implementation_invariant_ids": [
+    "implementation-publication-path-control-matches-tracked-manifests",
+    "implementation-publication-path-mutations-preserved"
+  ],
+  "invariant_evidence": {
+    "implementation-publication-path-control-matches-tracked-manifests": {
+      "task_ids": [
+        "2.1",
+        "3.1"
+      ],
+      "evidence_ids": [
+        "P-00 matches the exact tracked manifest count (>= 3) reported by git ls-files -z in control repositories.",
+        "P-01 verifies a disposable clone with > 6 private tracked package manifests passes check-publication-path.mjs with its exact derived count."
+      ]
+    },
+    "implementation-publication-path-mutations-preserved": {
+      "task_ids": [
+        "2.1",
+        "3.1"
+      ],
+      "evidence_ids": [
+        "All existing M-PP-* mutation controls in publication-path-mutations.test.mjs and full sdk-core validate pass unchanged."
+      ]
+    }
+  },
+  "security_sensitive": false,
+  "security_justification": {
+    "audit_integrity": "No audit event schema, payload, or integrity check is modified; only a test assertion counting tracked package manifests is derived.",
+    "authentication_or_authorization": "No authentication, API key, or authorization rule is touched; changes are confined to a disposable-git test suite.",
+    "authority_provenance": "No owner authorization, provenance rule, or signing behavior changes; this change cites the owner request verbatim.",
+    "concurrency": "No runtime concurrency, locks, or asynchronous scheduling logic are added or altered.",
+    "confidentiality": "No secret, key, credential, or confidential data handling path is modified.",
+    "cryptography": "No cryptographic primitive, hash, digest, or TLS check is touched.",
+    "error_disclosure": "No production error message or diagnostic payload is altered; test assertions check existing stdout.",
+    "external_security_integration": "No external security service, workflow credential, or scanning integration is modified.",
+    "fail_posture": "Fail-closed posture strengthens: P-00 requires the exact tracked manifest count (>= 3) instead of accepting 3 through 6.",
+    "lifecycle": "No lifecycle state machine, shutdown path, or database migration is changed.",
+    "mutation_ownership": "No runtime object ownership or mutability boundary changes; all M-PP-* mutant controls remain intact.",
+    "privacy_transformation": "No redaction, privacy filter, or event field transformation is modified.",
+    "resource_retention": "No retention class, TTL, or storage pruning behavior is modified.",
+    "retry_or_redelivery": "No retry, backoff, or redelivery policy is modified.",
+    "trust_boundary": "No package boundary, scope gate, or publication-path checker production logic is altered."
+  },
+  "ordering": {
+    "proposal_baseline_commit": "63a051918046de44bd751cd93c1bd4b86f1864fd"
+  },
+  "verification_task_ids": [
+    "1.1",
+    "2.1",
+    "3.1"
+  ]
+}
