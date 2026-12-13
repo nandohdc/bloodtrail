@@ -101,18 +101,28 @@ describe("database roles", { skip: POSTGRES_SKIP }, () => {
 
   test("D4 running the migration again keeps the data and the writer's grants", () =>
     withMigratedDatabase(async (database) => {
-      await queryAs(database, MIGRATOR_ROLE, (client) =>
-        client.query(
-          "INSERT INTO audit_records VALUES ('tenant', 't', 'e', 'v', 'operational_short', 1, 2, 'k', 'b')",
-        ),
-      );
-      await queryAs(database, MIGRATOR_ROLE, (client) =>
-        client.query(`GRANT DELETE ON audit_records TO ${WRITER_ROLE}`),
-      );
-      await migrateAsMigrator(database);
-      const rows = await database.admin("SELECT count(*)::int AS count FROM audit_records");
-      assert.equal(rows.rows[0]?.count, 1);
-      assert.deepEqual(await queryAs(database, WRITER_ROLE, permittedFor), []);
+      const storage = createPostgresStorage({ mode: "local", connectionString: database.urlAs(WRITER_ROLE) });
+      try {
+        const eventId = randomUUID();
+        const stored = {
+          eventId,
+          schemaVersion: SUPPORTED_CONTRACT_VERSIONS[0] ?? "2.1.0",
+          retentionClass: "operational_short" as const,
+          admittedAt: 1_000,
+          expiresAt: 2_000,
+          occurrenceKey: `{"event":{"id":"${eventId}"}}`,
+          body: `{"event":{"id":"${eventId}"}}`,
+        };
+        assert.deepEqual(await storage.put(SCOPE, stored), { kind: "written" });
+        await queryAs(database, MIGRATOR_ROLE, (client) =>
+          client.query(`GRANT DELETE ON audit_records TO ${WRITER_ROLE}`),
+        );
+        await migrateAsMigrator(database);
+        assert.deepEqual(await storage.get(SCOPE, eventId), { kind: "found", record: stored });
+        assert.deepEqual(await queryAs(database, WRITER_ROLE, permittedFor), []);
+      } finally {
+        await storage.close();
+      }
     }));
 
   test("D5 the migration creates a missing writer role and grants it only SELECT and INSERT", () =>

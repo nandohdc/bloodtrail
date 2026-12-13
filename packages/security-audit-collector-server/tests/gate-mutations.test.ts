@@ -112,3 +112,19 @@ test("G5 a second entry point fails the scope gate", () => {
   });
   assertFails(copy, "scripts/check-scope.mjs", /exports only its root entry point/);
 });
+
+test("G6 the storage token is permitted for src/postgres-storage.ts alone", () => {
+  const filenameCopy = copyPackage();
+  writeFileSync(resolve(filenameCopy, "src/s3-storage.ts"), "export const planted = true;\n");
+  assertFails(filenameCopy, "scripts/check-scope.mjs", /src\/s3-storage\.ts: forbidden integration filename/);
+
+  const importCopy = copyPackage();
+  plant(importCopy, "dist/index.js", 'export * from "./s3-storage.js";');
+  assertFails(importCopy, "scripts/check-scope.mjs", /dist\/index\.js: forbidden storage import "\.\/s3-storage\.js"/);
+
+  const exportCopy = copyPackage();
+  editManifest(exportCopy, (manifest) => {
+    manifest["exports"] = { ".": "./dist/postgres-storage.js" };
+  });
+  assertFails(exportCopy, "scripts/check-scope.mjs", /package\.json: forbidden storage export/);
+});

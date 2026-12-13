@@ -23,10 +23,17 @@ export const APPROVED_BUILTINS = new Set([]);
 
 // Integrations that stay unauthorized even here: no exporter, SIEM, analytics,
 // detection, browser telemetry, queue, outbox, cryptographic chaining or
-// framework.
+// framework. `storage` stays forbidden everywhere except the exact backend file
+// `add-collector-live-poc-deployment` authorizes (`src/postgres-storage.ts`).
 export const FORBIDDEN_NAME_TERMS = Object.freeze([
   "exporter", "siem", "analytics", "detection", "browser", "telemetry", "queue",
-  "outbox", "cryptographic-chain", "express", "nestjs", "fastify", "nextjs",
+  "outbox", "storage", "cryptographic-chain", "express", "nestjs", "fastify", "nextjs",
+]);
+
+export const AUTHORIZED_STORAGE_FILES = new Set(["src/postgres-storage.ts"]);
+export const AUTHORIZED_STORAGE_DIST_ARTIFACTS = new Set(["postgres-storage.js"]);
+export const FORBIDDEN_EXPORT_TERMS = Object.freeze([
+  "exporter", "siem", "analytics", "detection", "browser", "telemetry", "queue", "outbox", "storage",
 ]);
 
 export function forbiddenNamePattern(terms) {

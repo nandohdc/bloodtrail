@@ -255,6 +255,27 @@ describe("storage port conformance: PostgresStorage only", { skip: POSTGRES_SKIP
       await opened.dispose();
     }
   });
+
+  test("C12 a refused database login fails with no effect, never as indeterminate", async () => {
+    const opened = await openPostgres();
+    const refusedRole = `collector_refused_${String(Date.now()).slice(-8)}`;
+    await opened.database.admin(`CREATE ROLE ${refusedRole} NOLOGIN`);
+    const refused = createPostgresStorage({
+      mode: "local",
+      connectionString: opened.database.urlAs(refusedRole),
+    });
+    try {
+      const candidate = record();
+      assert.deepEqual(await refused.put(TENANT_ALPHA, candidate), { kind: "failed", reason: "backend" });
+      assert.deepEqual(await refused.get(TENANT_ALPHA, candidate.eventId), { kind: "failed" });
+      assert.deepEqual(await refused.deleteExpired(TENANT_ALPHA, 1_000), { kind: "failed" });
+      assert.deepEqual(await opened.port.get(TENANT_ALPHA, candidate.eventId), { kind: "absent" });
+    } finally {
+      await refused.close();
+      await opened.database.admin(`DROP ROLE ${refusedRole}`);
+      await opened.dispose();
+    }
+  });
 });
 
 async function waitForBlockedInsert(database: TestDatabase): Promise<number> {

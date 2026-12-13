@@ -2,9 +2,12 @@
 // exposes one entry point, and reaches only approved built-ins.
 
 import { readdir } from "node:fs/promises";
-import { resolve } from "node:path";
+import { posix, resolve } from "node:path";
 
 import {
+  AUTHORIZED_STORAGE_DIST_ARTIFACTS,
+  AUTHORIZED_STORAGE_FILES,
+  FORBIDDEN_EXPORT_TERMS,
   FORBIDDEN_NAME_TERMS,
   RUNTIME_DEPENDENCIES,
   classifySpecifier,
@@ -23,8 +26,11 @@ const violations = [];
 if (sourceFiles.length === 0) violations.push("src/: no source files found");
 
 const forbiddenName = forbiddenNamePattern(FORBIDDEN_NAME_TERMS);
+const forbiddenExceptStorage = forbiddenNamePattern(FORBIDDEN_NAME_TERMS.filter((term) => term !== "storage"));
+const storageToken = forbiddenNamePattern(["storage"]);
 for (const file of sourceFiles) {
-  if (forbiddenName.test(file)) violations.push(`${file}: forbidden integration filename`);
+  const pattern = AUTHORIZED_STORAGE_FILES.has(file) ? forbiddenExceptStorage : forbiddenName;
+  if (pattern.test(file)) violations.push(`${file}: forbidden integration filename`);
 }
 
 if (!sameMembers(Object.keys(pkg.dependencies ?? {}), RUNTIME_DEPENDENCIES)) {
@@ -33,12 +39,24 @@ if (!sameMembers(Object.keys(pkg.dependencies ?? {}), RUNTIME_DEPENDENCIES)) {
 if (!sameMembers(Object.keys(pkg.exports ?? {}), ["."])) {
   violations.push("package.json: the package exports only its root entry point");
 }
+const exportsText = JSON.stringify(pkg.exports ?? "").toLowerCase();
+for (const term of FORBIDDEN_EXPORT_TERMS) {
+  if (exportsText.includes(term)) violations.push(`package.json: forbidden ${term} export`);
+}
 if (pkg.bin !== undefined) violations.push("package.json: the package ships no bin entry");
 
 for (const { file, specifiers } of await shippedImports(packageRoot)) {
+  const normalizedFile = file.split("\\").join("/");
   for (const specifier of specifiers) {
     const verdict = classifySpecifier(specifier);
-    if (verdict.kind === "violation") violations.push(`dist/${file}: ${verdict.reason}`);
+    if (verdict.kind === "violation") {
+      violations.push(`dist/${normalizedFile}: ${verdict.reason}`);
+    } else if (verdict.kind === "relative") {
+      const resolvedTarget = posix.normalize(posix.join(posix.dirname(normalizedFile), specifier));
+      if (storageToken.test(resolvedTarget) && !AUTHORIZED_STORAGE_DIST_ARTIFACTS.has(resolvedTarget)) {
+        violations.push(`dist/${normalizedFile}: forbidden storage import "${specifier}"`);
+      }
+    }
   }
 }
 
