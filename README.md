@@ -41,7 +41,7 @@ existence does not authorize:
 - production transports, exporters, collectors, queues, outboxes, storage, or SIEM integration;
 - analytics, detection, browser telemetry, or cryptographic audit-log chaining.
 
-The SDK core provides a transport-neutral sink interface and non-production test sinks only. For non-production evaluation, the Node binding provides an HTTP audit sink (`createHttpAuditSink`) and an evaluation kit operating strictly against local loopback with synthetic data. Neither the kit nor the HTTP sink authorizes production deployment, production collection, or real-user data processing. None of the above may be added as an incidental part of another change — each requires a separate OpenSpec change and explicit authorization. The boundary and platform coupling policy are mechanically enforced by `npm run test:scope --prefix packages/security-audit-sdk-core` and `npm run test:scope --prefix packages/security-audit-sdk-node`.
+The SDK core provides a transport-neutral sink interface and non-production test sinks only. For non-production evaluation, the Node binding provides an HTTP audit sink (`createHttpAuditSink`) and an evaluation kit operating strictly against local loopback with synthetic data. Neither the kit nor the HTTP sink authorizes production deployment, production collection, or real-user data processing. OpenSpec change `add-collector-live-poc-deployment` (#973) governs the sole bounded exception — a local PoC on emulated AWS and a live PoC on AWS receiving three real authentication events from one business application once the #988 go-live checklist is met. None of the above may be added as an incidental part of another change — each requires a separate OpenSpec change and explicit authorization. The boundary and platform coupling policy are mechanically enforced by `npm run test:scope --prefix packages/security-audit-sdk-core` and `npm run test:scope --prefix packages/security-audit-sdk-node`.
 
 To evaluate the SDK using the evaluation kit, see the [Quickstart](packages/security-audit-sdk-node/docs/quickstart.md).
 
@@ -73,7 +73,9 @@ list matches what is on disk **and** that every covering `make` target actually 
 | `contracts/security-audit/` | The canonical contract, version `2.1.0`. `source/contract.source.json` is the **single source of truth**; `catalog/`, `registries/`, `policies/`, `docs/`, `adr/` are **generated — never hand-edit**. | Frozen |
 | `packages/security-audit-sdk-core/` | [`@bloodtrail/security-audit-sdk-core`](packages/security-audit-sdk-core/README.md) — platform-neutral ESM TypeScript SDK core. Private, unpublished, unlicensed for distribution. | Isolated candidate, API frozen |
 | `packages/security-audit-sdk-node/` | [`@bloodtrail/security-audit-sdk-node`](packages/security-audit-sdk-node/README.md) — the Node binding: platform SPI implementations plus the HTTP delivery handoff, bounded retry, bounded backpressure, deadline-bounded shutdown, HTTP audit sink, and evaluation kit. See the [Quickstart](packages/security-audit-sdk-node/docs/quickstart.md). | Isolated candidate, API frozen |
-| `packages/security-audit-collector/` | `@bloodtrail/security-audit-collector` — the synthetic collector ingress. Acceptance is admission only; no storage exists. | Isolated candidate, non-production |
+| `packages/client-evidence-browser/` | `@bloodtrail/client-evidence-browser` — non-production browser evidence collection (#117, #124). | Isolated candidate, non-production |
+| `packages/security-audit-collector/` | `@bloodtrail/security-audit-collector` — collector library with an asynchronous storage port and `SqliteStorage`. | Isolated candidate, non-production |
+| `packages/security-audit-collector-server/` | `@bloodtrail/security-audit-collector-server` — deployable collector service (`PostgresStorage`, migration, and server gates). | Governed by `add-collector-live-poc-deployment` (#973; live traffic gated on #988) |
 | `openspec/` | Spec-driven change management. `specs/` holds current capability specs; `changes/` holds in-flight proposals; `changes/archive/` holds completed ones. | Active |
 | `research/browser-telemetry/` | Isolated investigation. Research artifacts, **not** shipping code. | Investigation |
 
@@ -137,11 +139,11 @@ block.
 | Check | Required | Covers |
 |---|---|---|
 | `ci / lint`, `ci / test`, `ci / audit` | yes | `research/browser-telemetry`, via the reusable `nandohdc/gh-pipelines` Node workflow |
-| `sdk` | yes | `packages/security-audit-sdk-core`, `packages/security-audit-sdk-node`, and `packages/security-audit-collector` — `check:generated` then the full `validate` chain per package, `npm audit --audit-level=low` |
+| `sdk` | yes | `packages/security-audit-sdk-core`, `packages/security-audit-sdk-node`, `packages/client-evidence-browser`, `packages/security-audit-collector`, and `packages/security-audit-collector-server` (against a `postgres:17` service) — `check:generated` then the full `validate` chain per package, `npm audit --audit-level=low` |
 | `contract` | yes | `contracts/security-audit` — `validate`, `npm audit --audit-level=high` |
 | `sonar` | yes | repository-wide SonarQube scan and blocking quality gate |
 | `conventional-commits` | yes | the PR title and **every** commit subject in the PR |
-| `coverage` | yes | line coverage for every code workspace — sdk-core, sdk-node, collector, and research — uploaded for the Sonar scan |
+| `coverage` | yes | line coverage for every code workspace — sdk-core, sdk-node, client-evidence-browser, collector, collector-server (against `postgres:17`), and research — uploaded for the Sonar scan |
 | `codescene delta` | yes | behavioral code health delta — `cs delta --error-on-warnings` against the PR target. Fails on newly introduced code health issues **in the functions its TypeScript analyser can parse** (see the caveat below); a CodeScene outage or licence problem warns instead of failing |
 | `design-pattern-governance` | yes | the governance checker at `--phase final`, the trusted-baseline and candidate dual check, and `openspec/tests/design-pattern-governance/` — a candidate checker is never the sole judge of whether it weakened itself |
 

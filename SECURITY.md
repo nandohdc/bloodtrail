@@ -49,8 +49,8 @@ form if the vulnerability meets the
 
 ## Scope
 
-This policy covers the canonical security audit event contract, the SDK core, and the repository's
-own verification and release tooling.
+This policy covers the canonical security audit event contract, the SDK core, the collector library and
+`packages/security-audit-collector-server/`, and the repository's own verification and release tooling.
 
 **In scope**, and treated as security-relevant by default:
 
@@ -70,7 +70,7 @@ own verification and release tooling.
   and ingestion acceptance are explicitly not guaranteed; see "Production and legal limits" in the
   SDK's `SECURITY.md`. A report that the SDK cannot detect a lying trusted producer is a
   restatement of the design, not a vulnerability.
-- Misconfiguration of a deployment environment. There is no authorized deployment.
+- Misconfiguration of a deployment environment. No deployment is authorized outside the bounded PoC governed by `add-collector-live-poc-deployment` (#973, gated on #988), whose infrastructure lives outside this repository.
 - Anything reachable only by trusted application code that already has the capability — for
   example mutating a caller-owned sink you injected yourself.
 - Vulnerabilities in third-party dependencies, which are tracked by Dependabot and `npm audit` in

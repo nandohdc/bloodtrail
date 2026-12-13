@@ -6,24 +6,32 @@ This repository has no root `package.json`; run npm commands within a workspace 
 
 - `contracts/security-audit/`: frozen contract. `source/contract.source.json` is authoritative; `catalog/`, `registries/`, `policies/`, `docs/`, and `adr/` are generated.
 - `packages/security-audit-sdk-core/`: strict ESM TypeScript SDK. Source is in `src/`, tests in `tests/`, and build output in `dist/`.
+- `packages/security-audit-sdk-node/`: Node binding, HTTP delivery handoff, bounded retry/backpressure/shutdown, and evaluation kit.
+- `packages/client-evidence-browser/`: non-production browser evidence collection (#117, #124).
+- `packages/security-audit-collector/`: collector library with asynchronous storage port and `SqliteStorage`.
+- `packages/security-audit-collector-server/`: deployable collector service for the #973 PoC (`PostgresStorage`, migration, and server gates).
 - `research/browser-telemetry/`: isolated research harness, tests, evidence, and reviews—not production code.
 - `openspec/`: current specs, active changes, governance rules, and governance tests.
 - `.github/`: CI workflows, contribution automation, and the required PR template.
 
 ## Build, Test, and Development Commands
 
-- **Product test loop (~45s local across all five workspaces — use during active development):**
-  - `make` (or `make test` / `make runtime-gates`): bare root entry point running the loop across every declared workspace. `.github/scripts/check-package-discovery.mjs` asserts the recipe actually invokes each one, so a package cannot be silently skipped (#412).
+- **Product test loop (~45s local across all seven workspaces — use during active development):**
+  - `make` (or `make test` / `make runtime-gates`): bare root entry point running the loop across every declared workspace (server PostgreSQL suites skip with a `"NOT run"` notice unless `COLLECTOR_TEST_PG_URL` is set). `.github/scripts/check-package-discovery.mjs` asserts the recipe actually invokes each one, so a package cannot be silently skipped (#412).
   - `npm run test:matrix --prefix packages/security-audit-sdk-core`: fast SDK core product test loop (~25s local) across its matrix-safe checks (or `make sdk`, ~40s local).
   - `npm run validate --prefix packages/security-audit-sdk-node`: typecheck, build, tests, scope, frozen exports, dependencies, and package contents for the Node binding.
+  - `npm run validate --prefix packages/client-evidence-browser`: typecheck, build, tests, scope, dependencies, and package contents for the browser evidence package.
   - `npm run validate --prefix packages/security-audit-collector`: generated-artifact drift, tests, scope, dependencies, and package contents for the collector.
+  - `npm run validate --prefix packages/security-audit-collector-server`: typecheck, build, tests, scope, dependencies, and package contents for the collector server (reads `COLLECTOR_TEST_PG_URL`).
   - `npm run validate --prefix contracts/security-audit`: validate generated contract artifacts and contract tests (~1s local) (or `make contract`).
   - `npm run lint --prefix research/browser-telemetry && npm test --prefix research/browser-telemetry`: check the research harness (~3s local) (or `make research`).
-- **Full governance-gate chains (~13-20min local across all five workspaces — run before pushing):**
-  - `make governance-gates`: runs full validation across every declared workspace (states cost upfront before executing).
+- **Full governance-gate chains (~13-20min local across all seven workspaces — run before pushing):**
+  - `make governance-gates`: runs full validation across every declared workspace, including a throwaway `postgres:17` container for `packages/security-audit-collector-server` when `COLLECTOR_TEST_PG_URL` is unset (states cost upfront before executing).
   - `npm run validate --prefix packages/security-audit-sdk-core`: complete SDK core validation chain (~12-20min on its own). 94-95% of it is `test:verification` (mutation testing proving governance gates fail closed, not product test assertions).
   - `npm run validate --prefix packages/security-audit-sdk-node`: Node binding validation chain, including the frozen-export check.
+  - `npm run validate --prefix packages/client-evidence-browser`: browser evidence validation chain.
   - `npm run validate --prefix packages/security-audit-collector`: collector validation chain, including generated-artifact drift.
+  - `npm run validate --prefix packages/security-audit-collector-server`: collector server validation chain (PostgreSQL conformance and role tests require `COLLECTOR_TEST_PG_URL`).
   - `npm run validate --prefix contracts/security-audit`: validate generated contract artifacts and contract tests.
 - `npx --yes @fission-ai/openspec@latest validate --all --strict`: validate OpenSpec changes and specs.
 - `git diff --check`: catch trailing whitespace and malformed patch whitespace before committing.
