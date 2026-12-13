@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
-import { packageRoot, repositoryRoot } from "../../scripts/verification-helpers.mjs";
+import { packageRoot, repositoryRoot, splitNull } from "../../scripts/verification-helpers.mjs";
 import { runDisposableGit } from "./disposable-git.mjs";
 
 const WORKFLOW = ".github/workflows/ci.yml";
@@ -26,7 +26,19 @@ test("P-00 unmutated control passes over real workflows and documentation", () =
   // The widened surface must be covered, not merely available: automation files
   // beyond the workflows, and every tracked manifest with its script bodies.
   assert.match(result.stdout, /[1-9]\d* automation file\(s\)/);
-  assert.match(result.stdout, /[3-6] private tracked package manifest\(s\)\/[1-9]\d* script\(s\)/);
+  assertScannedTrackedManifests(result, root);
+});
+
+test("P-01 an added private tracked package manifest beyond six is scanned and passes", () => {
+  const root = caseRepository("extra-manifest-pass");
+  writeManifest(root, "packages/extra-workspace/package.json", {
+    name: "@bloodtrail/extra-workspace",
+    private: true,
+    scripts: { test: "node --version" },
+  });
+  assert.ok(trackedManifestCount(root) > 6, "control mutation must exercise more than 6 tracked package manifests");
+  const result = succeeds(root);
+  assertScannedTrackedManifests(result, root);
 });
 
 test("M-PP-A an introduced publish step is rejected", () => {
@@ -286,6 +298,21 @@ function writeTracked(root, relativePath, lines) {
 
 function writeManifest(root, relativePath, manifest) {
   writeTracked(root, relativePath, [JSON.stringify(manifest, null, 2)]);
+}
+
+function trackedManifestCount(root) {
+  return splitNull(git(root, ["ls-files", "-z"]).stdout)
+    .filter((entry) => entry === "package.json" || entry.endsWith("/package.json"))
+    .length;
+}
+
+function assertScannedTrackedManifests(result, root) {
+  const expectedManifests = trackedManifestCount(root);
+  assert.ok(expectedManifests >= 3, `expected at least 3 private tracked package manifests, found ${expectedManifests}`);
+  assert.match(
+    result.stdout,
+    new RegExp(`\\band ${expectedManifests} private tracked package manifest\\(s\\)/[1-9]\\d* script\\(s\\)`),
+  );
 }
 
 function mutateChecker(root, oldText, newText) {
