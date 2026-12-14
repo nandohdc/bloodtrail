@@ -160,9 +160,9 @@ class PostgresBackend implements PostgresStorage {
     }
     const admittedAt = Number(row.admitted_at);
     const expiresAt = Number(row.expires_at);
-    if (!isStoredRetentionClass(row.retention_class) || !Number.isSafeInteger(admittedAt) || !Number.isSafeInteger(expiresAt)) {
-      return { kind: "failed" };
-    }
+    if (!isStoredRetentionClass(row.retention_class)) return { kind: "failed" };
+    if (!Number.isSafeInteger(admittedAt)) return { kind: "failed" };
+    if (!Number.isSafeInteger(expiresAt)) return { kind: "failed" };
     return {
       kind: "found",
       record: {
@@ -198,7 +198,9 @@ async function resolveExisting(client: pg.PoolClient, scope: StorageScope, recor
 
 function writeFailure(error: unknown): PutResult {
   const code = (error as { readonly code?: unknown } | null)?.code;
-  if (typeof code === "string" && code.length === 5 && NO_EFFECT_SQLSTATE_CLASSES.has(code.slice(0, 2))) {
+  if (typeof code !== "string") return { kind: "indeterminate" };
+  if (code.length !== 5) return { kind: "indeterminate" };
+  if (NO_EFFECT_SQLSTATE_CLASSES.has(code.slice(0, 2))) {
     return { kind: "failed", reason: "backend" };
   }
   return { kind: "indeterminate" };
