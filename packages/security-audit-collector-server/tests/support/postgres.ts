@@ -62,13 +62,19 @@ async function ensureMigratorRole(admin: pg.Client): Promise<void> {
   );
 }
 
-// A fresh database owned by the migrator role, so the migrator owns the
-// `public` schema there and can create the table, as on the owner's RDS.
-export async function createTestDatabase(): Promise<TestDatabase> {
+export interface CreateTestDatabaseOptions {
+  readonly owner?: "migrator" | "admin";
+}
+
+// A fresh database owned by the migrator role by default, matching typical
+// provisioning; `owner: "admin"` simulates an RDS database owned by the master
+// user rather than the migrator.
+export async function createTestDatabase(options: CreateTestDatabaseOptions = {}): Promise<TestDatabase> {
   const name = `bt_${randomUUID().replaceAll("-", "")}`;
+  const ownerClause = options.owner === "admin" ? "" : ` OWNER ${MIGRATOR_ROLE}`;
   await withClient(requireAdminUrl(), async (admin) => {
     await ensureMigratorRole(admin);
-    await admin.query(`CREATE DATABASE ${name} OWNER ${MIGRATOR_ROLE}`);
+    await admin.query(`CREATE DATABASE ${name}${ownerClause}`);
   });
   const adminUrl = urlFor(new URL(requireAdminUrl()).username, name);
   return {

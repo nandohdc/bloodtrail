@@ -152,4 +152,21 @@ describe("database roles", { skip: POSTGRES_SKIP }, () => {
       const rows = await database.admin("SELECT to_regclass('public.audit_records') IS NOT NULL AS present");
       assert.equal(rows.rows[0]?.present, true);
     }));
+
+  test("D7 migrate fails closed when it does not own the database and PUBLIC retains TEMP, and succeeds once admin revokes it", async () => {
+    const database = await createTestDatabase({ owner: "admin" });
+    try {
+      await database.admin(`GRANT USAGE, CREATE ON SCHEMA public TO ${MIGRATOR_ROLE}`);
+      await assert.rejects(migrateAsMigrator(database), /disallowed creation privilege.*DATABASE TEMP/);
+      const present = await database.admin("SELECT to_regclass('public.audit_records') IS NOT NULL AS present");
+      assert.equal(present.rows[0]?.present, false);
+
+      await database.admin(`REVOKE TEMP, CREATE ON DATABASE ${database.name} FROM PUBLIC`);
+      await database.admin("REVOKE CREATE ON SCHEMA public FROM PUBLIC");
+      await migrateAsMigrator(database);
+      assert.deepEqual(await queryAs(database, WRITER_ROLE, permittedFor), []);
+    } finally {
+      await database.drop();
+    }
+  });
 });

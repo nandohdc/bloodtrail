@@ -40,24 +40,84 @@ export const FORBIDDEN_EXPORT_TERMS = Object.freeze([
 const CODE_ARTIFACT = /\.(?:[cm]?js|d\.[cm]?ts)$/;
 const JS_ARTIFACT = /\.[cm]?js$/;
 const DECLARATION_ARTIFACT = /\.d\.[cm]?ts$/;
+
+// Built-in loader properties and dynamic-code globals are checked alongside the
+// global allowlist so computed-property, Reflect, and globalThis/global evasions
+// all fail closed.
 const FORBIDDEN_BUILTIN_LOADERS = new Set([
   "getBuiltinModule",
   "binding",
   "_linkedBinding",
   "dlopen",
 ]);
-const FORBIDDEN_DYNAMIC_GLOBALS = new Set(["eval", "Function", "globalThis"]);
-const NON_REFERENCE_PARENT_KINDS = new Set([
-  ts.SyntaxKind.PropertyAssignment,
-  ts.SyntaxKind.MethodDeclaration,
-  ts.SyntaxKind.PropertyDeclaration,
-  ts.SyntaxKind.GetAccessor,
-  ts.SyntaxKind.SetAccessor,
+
+// Safe ECMAScript + WHATWG globals only (mirrors the collector library's
+// platform-coupling policy, deliberately omitting `globalThis`, `global`, `eval`,
+// `Function`, `process`, `require`, `module`, `Buffer`, `fetch`, etc.).
+export const LANGUAGE_GLOBALS = new Set([
+  "Array", "ArrayBuffer", "AsyncFunction", "AsyncGenerator", "AsyncGeneratorFunction",
+  "AsyncIterator", "Atomics", "BigInt", "BigInt64Array", "BigUint64Array", "Boolean",
+  "DataView", "Date", "Error", "EvalError", "Float16Array", "Float32Array", "Float64Array",
+  "Generator", "GeneratorFunction", "Int8Array", "Int16Array", "Int32Array",
+  "Intl", "Iterator", "JSON", "Map", "Math", "Number", "Object", "Promise", "Proxy",
+  "RangeError", "ReferenceError", "Reflect", "RegExp", "Set", "SharedArrayBuffer",
+  "String", "Symbol", "SyntaxError", "TextDecoder", "TextEncoder", "TypeError", "URIError",
+  "Uint8Array", "Uint8ClampedArray", "Uint16Array", "Uint32Array", "WeakMap", "WeakRef",
+  "WeakSet", "decodeURI", "decodeURIComponent", "encodeURI", "encodeURIComponent", "escape",
+  "isFinite", "isNaN", "parseFloat", "parseInt", "structuredClone", "unescape", "undefined",
+  "setTimeout", "clearTimeout",
+]);
+
+// Host globals authored runtime code may read. Empty while only storage lives
+// here; later slices widen it explicitly in review when reading config/env.
+export const APPROVED_HOST_GLOBALS = new Set([]);
+
+const NAME_DECLARATION_KINDS = new Set([
   ts.SyntaxKind.VariableDeclaration,
   ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.FunctionExpression,
   ts.SyntaxKind.ClassDeclaration,
+  ts.SyntaxKind.ClassExpression,
   ts.SyntaxKind.Parameter,
+  ts.SyntaxKind.PropertyDeclaration,
+  ts.SyntaxKind.PropertySignature,
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.MethodSignature,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+  ts.SyntaxKind.EnumDeclaration,
+  ts.SyntaxKind.EnumMember,
+  ts.SyntaxKind.TypeAliasDeclaration,
+  ts.SyntaxKind.InterfaceDeclaration,
+  ts.SyntaxKind.TypeParameter,
+  ts.SyntaxKind.ModuleDeclaration,
+  ts.SyntaxKind.NamespaceImport,
+  ts.SyntaxKind.ImportEqualsDeclaration,
   ts.SyntaxKind.BindingElement,
+]);
+const HOISTED_NAME_KINDS = new Set([
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.ClassDeclaration,
+  ts.SyntaxKind.ImportEqualsDeclaration,
+]);
+const LABEL_KINDS = new Set([
+  ts.SyntaxKind.BreakStatement,
+  ts.SyntaxKind.ContinueStatement,
+  ts.SyntaxKind.LabeledStatement,
+]);
+const FUNCTION_LIKE_KINDS = new Set([
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.FunctionExpression,
+  ts.SyntaxKind.ArrowFunction,
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.Constructor,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+]);
+const LOOP_KINDS = new Set([
+  ts.SyntaxKind.ForStatement,
+  ts.SyntaxKind.ForInStatement,
+  ts.SyntaxKind.ForOfStatement,
 ]);
 
 export function forbiddenNamePattern(terms) {
@@ -74,13 +134,155 @@ function stringLiteralText(node) {
   return null;
 }
 
-function isPropertyLabelIdentifier(node) {
+class ScopeTracker {
+  constructor() {
+    this.scopes = [new Set()];
+  }
+
+  push() {
+    this.scopes.push(new Set());
+  }
+
+  pop() {
+    this.scopes.pop();
+  }
+
+  bindName(name) {
+    if (typeof name === "string" && name.length > 0) {
+      this.scopes.at(-1).add(name);
+    }
+  }
+
+  bindIdentifier(node) {
+    if (node && ts.isIdentifier(node)) {
+      this.bindName(node.text);
+    }
+  }
+
+  bindPattern(node) {
+    if (!node) return;
+    if (ts.isIdentifier(node)) {
+      this.bindName(node.text);
+      return;
+    }
+    if (ts.isBindingElement(node)) {
+      this.bindPattern(node.name);
+      return;
+    }
+    if (ts.isObjectBindingPattern(node) || ts.isArrayBindingPattern(node)) {
+      this.bindElements(node.elements);
+    }
+  }
+
+  bindElements(elements) {
+    for (const element of elements) {
+      if (!ts.isOmittedExpression(element)) {
+        this.bindPattern(element);
+      }
+    }
+  }
+
+  isBound(name) {
+    for (let i = this.scopes.length - 1; i >= 0; i -= 1) {
+      if (this.scopes[i].has(name)) return true;
+    }
+    return false;
+  }
+}
+
+function hoistImportClause(clause, tracker) {
+  if (clause.name) tracker.bindName(clause.name.text);
+  const bindings = clause.namedBindings;
+  if (!bindings) return;
+  if (ts.isNamespaceImport(bindings)) {
+    tracker.bindName(bindings.name.text);
+    return;
+  }
+  if (ts.isNamedImports(bindings)) {
+    for (const element of bindings.elements) {
+      tracker.bindName(element.name.text);
+    }
+  }
+}
+
+function hoistVariables(declarations, tracker) {
+  for (const declaration of declarations) {
+    tracker.bindPattern(declaration.name);
+  }
+}
+
+function hoistStatement(stmt, tracker) {
+  if (HOISTED_NAME_KINDS.has(stmt.kind)) {
+    tracker.bindIdentifier(stmt.name);
+    return;
+  }
+  if (ts.isImportDeclaration(stmt) && stmt.importClause) {
+    hoistImportClause(stmt.importClause, tracker);
+    return;
+  }
+  if (ts.isVariableStatement(stmt)) {
+    hoistVariables(stmt.declarationList.declarations, tracker);
+  }
+}
+
+function hoistDeclarations(statements, tracker) {
+  if (!statements) return;
+  for (const stmt of statements) {
+    hoistStatement(stmt, tracker);
+  }
+}
+
+function isReExport(specifier) {
+  const exportDecl = specifier.parent?.parent;
+  if (!exportDecl || !ts.isExportDeclaration(exportDecl)) return false;
+  return Boolean(exportDecl.moduleSpecifier);
+}
+
+function isExportSpecifierValue(specifier, node) {
+  if (isReExport(specifier)) return false;
+  if (specifier.propertyName && specifier.name === node) return false;
+  return true;
+}
+
+function isDeclarationName(parent, node) {
+  if (NAME_DECLARATION_KINDS.has(parent.kind)) {
+    return "name" in parent && parent.name === node;
+  }
+  if (ts.isImportClause(parent)) {
+    return parent.name === node;
+  }
+  if (ts.isImportSpecifier(parent)) {
+    return parent.name === node || parent.propertyName === node;
+  }
+  return false;
+}
+
+function isPropertyPosition(parent, node) {
+  if (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) {
+    return parent.name === node;
+  }
+  if (ts.isQualifiedName(parent)) {
+    return parent.right === node;
+  }
+  if (ts.isBindingElement(parent)) {
+    return parent.propertyName === node;
+  }
+  return false;
+}
+
+function isLabelReference(parent, node) {
+  if (!LABEL_KINDS.has(parent.kind)) return false;
+  return "label" in parent && parent.label === node;
+}
+
+function isValueIdentifier(node) {
   const parent = node.parent;
   if (!parent) return false;
-  if (ts.isPropertyAccessExpression(parent)) return parent.name === node;
-  if (ts.isQualifiedName(parent)) return parent.right === node;
-  if (NON_REFERENCE_PARENT_KINDS.has(parent.kind)) return parent.name === node;
-  return false;
+  if (ts.isExportSpecifier(parent)) return isExportSpecifierValue(parent, node);
+  if (isDeclarationName(parent, node)) return false;
+  if (isPropertyPosition(parent, node)) return false;
+  if (isLabelReference(parent, node)) return false;
+  return true;
 }
 
 function recordModuleSpecifier(node, label, specifiers, violations) {
@@ -119,10 +321,15 @@ function inspectElementAccess(node, violations) {
   }
 }
 
-function inspectIdentifier(node, violations) {
-  if (!FORBIDDEN_DYNAMIC_GLOBALS.has(node.text)) return;
-  if (isPropertyLabelIdentifier(node)) return;
-  violations.push(`forbidden dynamic global "${node.text}"`);
+function isAllowedGlobal(name) {
+  return LANGUAGE_GLOBALS.has(name) || APPROVED_HOST_GLOBALS.has(name);
+}
+
+function inspectIdentifier(node, tracker, violations) {
+  if (!isValueIdentifier(node)) return;
+  if (tracker.isBound(node.text)) return;
+  if (isAllowedGlobal(node.text)) return;
+  violations.push(`forbidden undeclared global "${node.text}"`);
 }
 
 function inspectModuleNode(node, specifiers, violations) {
@@ -139,12 +346,11 @@ function inspectModuleNode(node, specifiers, violations) {
   }
 }
 
-function inspectRuntimeNode(node, isDeclaration, specifiers, violations) {
+function inspectRuntimeNode(node, tracker, specifiers, violations) {
   if (ts.isCallExpression(node)) {
     inspectCallExpression(node, specifiers, violations);
     return;
   }
-  if (isDeclaration) return;
   if (ts.isPropertyAccessExpression(node)) {
     inspectPropertyAccess(node, violations);
     return;
@@ -154,19 +360,79 @@ function inspectRuntimeNode(node, isDeclaration, specifiers, violations) {
     return;
   }
   if (ts.isIdentifier(node)) {
-    inspectIdentifier(node, violations);
+    inspectIdentifier(node, tracker, violations);
   }
+}
+
+function enterScopedBlock(node, tracker, visitChildren) {
+  tracker.push();
+  hoistDeclarations(node.statements, tracker);
+  visitChildren(node);
+  tracker.pop();
+}
+
+function enterFunctionScope(node, tracker, visitChildren) {
+  tracker.push();
+  if (ts.isFunctionExpression(node)) tracker.bindIdentifier(node.name);
+  for (const param of node.parameters) tracker.bindPattern(param.name);
+  if (node.body && ts.isBlock(node.body)) hoistDeclarations(node.body.statements, tracker);
+  visitChildren(node);
+  tracker.pop();
+}
+
+function enterCatchScope(node, tracker, visitChildren) {
+  tracker.push();
+  if (node.variableDeclaration) tracker.bindPattern(node.variableDeclaration.name);
+  hoistDeclarations(node.block.statements, tracker);
+  visitChildren(node);
+  tracker.pop();
+}
+
+function enterLoopScope(node, tracker, visitChildren) {
+  tracker.push();
+  if (node.initializer && ts.isVariableDeclarationList(node.initializer)) {
+    hoistVariables(node.initializer.declarations, tracker);
+  }
+  visitChildren(node);
+  tracker.pop();
+}
+
+function enterCaseBlockScope(node, tracker, visitChildren) {
+  tracker.push();
+  for (const clause of node.clauses) hoistDeclarations(clause.statements, tracker);
+  visitChildren(node);
+  tracker.pop();
+}
+
+function scopeEntrantFor(node) {
+  if (ts.isBlock(node) || ts.isModuleBlock(node)) return enterScopedBlock;
+  if (FUNCTION_LIKE_KINDS.has(node.kind)) return enterFunctionScope;
+  if (ts.isCatchClause(node)) return enterCatchScope;
+  if (LOOP_KINDS.has(node.kind)) return enterLoopScope;
+  if (ts.isCaseBlock(node)) return enterCaseBlockScope;
+  return null;
 }
 
 export function inspectShippedArtifact(file, content) {
   const sourceFile = ts.createSourceFile(file, content, ts.ScriptTarget.ESNext, true, scriptKindFor(file));
   const isDeclaration = DECLARATION_ARTIFACT.test(file);
+  const tracker = new ScopeTracker();
   const specifiers = [];
   const violations = [];
 
   function visit(node) {
     inspectModuleNode(node, specifiers, violations);
-    inspectRuntimeNode(node, isDeclaration, specifiers, violations);
+    if (!isDeclaration) inspectRuntimeNode(node, tracker, specifiers, violations);
+    if (ts.isSourceFile(node)) {
+      hoistDeclarations(node.statements, tracker);
+      ts.forEachChild(node, visit);
+      return;
+    }
+    const enterScope = !isDeclaration ? scopeEntrantFor(node) : null;
+    if (enterScope) {
+      enterScope(node, tracker, (child) => ts.forEachChild(child, visit));
+      return;
+    }
     ts.forEachChild(node, visit);
   }
 

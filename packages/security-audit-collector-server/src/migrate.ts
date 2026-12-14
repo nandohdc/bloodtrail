@@ -7,14 +7,20 @@
 // it holds, so a stray grant does not survive a redeploy. The migration
 // creates the writer role when it is missing. On RDS the owner's one-off
 // bootstrap creates both roles with `rds_iam` first, because only the master
-// user may grant `rds_iam`.
+// user may grant `rds_iam`, and revokes `TEMP` and `CREATE` on the database
+// from `PUBLIC` when the master user owns the database rather than the
+// migrator. Before committing, the migration checks PostgreSQL's effective
+// privileges so a silent non-owner `REVOKE` warning fails closed.
 //
 // The table mirrors the SQLite backend: the same columns, and a primary key of
 // scope and event identity with no secondary index, so no index holds a copy
 // of a non-key column.
 
 export interface MigrationClient {
-  query(text: string, values?: unknown[]): Promise<{ readonly rowCount: number | null }>;
+  query(
+    text: string,
+    values?: unknown[],
+  ): Promise<{ readonly rowCount: number | null; readonly rows?: ReadonlyArray<Record<string, unknown>> }>;
 }
 
 export interface MigrationOptions {
@@ -38,6 +44,17 @@ const CREATE_TABLE = `CREATE TABLE IF NOT EXISTS audit_records (
   PRIMARY KEY (scope_kind, scope_tenant, event_id)
 )`;
 
+const PRIVILEGE_CHECK = `SELECT
+  has_database_privilege($1, current_database(), 'TEMP') AS db_temp,
+  has_database_privilege($1, current_database(), 'CREATE') AS db_create,
+  has_schema_privilege($1, 'public', 'CREATE') AS schema_create`;
+
+const DISALLOWED_PRIVILEGES: ReadonlyArray<readonly [string, string]> = [
+  ["db_temp", "DATABASE TEMP"],
+  ["db_create", "DATABASE CREATE"],
+  ["schema_create", "SCHEMA public CREATE"],
+];
+
 export async function migrate(client: MigrationClient, options: MigrationOptions): Promise<void> {
   const writer = options.writerRole;
   if (!PLAIN_IDENTIFIER.test(writer)) {
@@ -49,12 +66,33 @@ export async function migrate(client: MigrationClient, options: MigrationOptions
     await client.query("REVOKE ALL ON TABLE audit_records FROM PUBLIC");
     await ensureLoginRole(client, writer);
     await revokeSchemaAndTempPrivileges(client, writer);
+    await assertWriterCannotCreateObjects(client, writer);
     await client.query(`REVOKE ALL ON TABLE audit_records FROM ${writer}`);
     await client.query(`GRANT SELECT, INSERT ON TABLE audit_records TO ${writer}`);
     await client.query("COMMIT");
   } catch (error) {
     await client.query("ROLLBACK");
     throw error;
+  }
+}
+
+function heldPrivileges(row: Record<string, unknown>): string[] {
+  const held: string[] = [];
+  for (const [column, label] of DISALLOWED_PRIVILEGES) {
+    if (row[column] !== false) held.push(label);
+  }
+  return held;
+}
+
+async function assertWriterCannotCreateObjects(client: MigrationClient, writer: string): Promise<void> {
+  const result = await client.query(PRIVILEGE_CHECK, [writer]);
+  const row = result.rows?.[0];
+  if (!row) {
+    throw new Error(`could not verify creation privileges for writer role ${writer}`);
+  }
+  const held = heldPrivileges(row);
+  if (held.length > 0) {
+    throw new Error(`writer role ${writer} still holds disallowed creation privilege(s): ${held.join(", ")}`);
   }
 }
 

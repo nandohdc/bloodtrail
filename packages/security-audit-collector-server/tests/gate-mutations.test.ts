@@ -164,8 +164,8 @@ test("G8 process.getBuiltinModule and dynamic global loaders fail both gates", (
 
   const globalCopy = copyPackage();
   plant(globalCopy, "dist/index.js", 'export const ev = globalThis.eval;');
-  assertFails(globalCopy, "scripts/check-dependencies.mjs", /forbidden dynamic global/);
-  assertFails(globalCopy, "scripts/check-scope.mjs", /forbidden dynamic global/);
+  assertFails(globalCopy, "scripts/check-dependencies.mjs", /forbidden undeclared global "globalThis"/);
+  assertFails(globalCopy, "scripts/check-scope.mjs", /forbidden undeclared global "globalThis"/);
 });
 
 test("G9 require() and dynamic relative storage imports fail their gates", () => {
@@ -177,4 +177,26 @@ test("G9 require() and dynamic relative storage imports fail their gates", () =>
   const storageCopy = copyPackage();
   plant(storageCopy, "dist/index.js", 'export const s = () => import("./s3-storage.js");');
   assertFails(storageCopy, "scripts/check-scope.mjs", /dist\/index\.js: forbidden storage import "\.\/s3-storage\.js"/);
+});
+
+test("G10 computed-property, Reflect, and global evasion of process fail both gates", () => {
+  const concatCopy = copyPackage();
+  plant(concatCopy, "dist/index.js", 'export const m = process["getBuiltin" + "Module"]("node:child_process");');
+  assertFails(concatCopy, "scripts/check-dependencies.mjs", /forbidden undeclared global "process"/);
+  assertFails(concatCopy, "scripts/check-scope.mjs", /forbidden undeclared global "process"/);
+
+  const keyVarCopy = copyPackage();
+  plant(keyVarCopy, "dist/index.js", 'const k = "getBuiltinModule"; export const m = process[k]("node:child_process");');
+  assertFails(keyVarCopy, "scripts/check-dependencies.mjs", /forbidden undeclared global "process"/);
+  assertFails(keyVarCopy, "scripts/check-scope.mjs", /forbidden undeclared global "process"/);
+
+  const reflectCopy = copyPackage();
+  plant(reflectCopy, "dist/index.js", 'export const m = Reflect.get(process, "getBuiltinModule")("node:child_process");');
+  assertFails(reflectCopy, "scripts/check-dependencies.mjs", /forbidden undeclared global "process"/);
+  assertFails(reflectCopy, "scripts/check-scope.mjs", /forbidden undeclared global "process"/);
+
+  const globalCopy = copyPackage();
+  plant(globalCopy, "dist/index.js", 'export const m = global["proc" + "ess"]["getBuiltin" + "Module"]("node:child_process");');
+  assertFails(globalCopy, "scripts/check-dependencies.mjs", /forbidden undeclared global "global"/);
+  assertFails(globalCopy, "scripts/check-scope.mjs", /forbidden undeclared global "global"/);
 });
