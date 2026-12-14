@@ -45,8 +45,11 @@ for (const term of FORBIDDEN_EXPORT_TERMS) {
 }
 if (pkg.bin !== undefined) violations.push("package.json: the package ships no bin entry");
 
-for (const { file, specifiers } of await shippedImports(packageRoot)) {
+for (const { file, specifiers, violations: astViolations } of await shippedImports(packageRoot)) {
   const normalizedFile = file.split("\\").join("/");
+  for (const reason of astViolations) {
+    violations.push(`dist/${normalizedFile}: ${reason}`);
+  }
   for (const specifier of specifiers) {
     const verdict = classifySpecifier(specifier);
     if (verdict.kind === "violation") {

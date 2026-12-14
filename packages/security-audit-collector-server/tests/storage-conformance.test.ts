@@ -22,8 +22,10 @@ import { createPostgresStorage } from "../dist/index.js";
 import {
   MIGRATOR_ROLE,
   POSTGRES_SKIP,
+  WRITER_ROLE,
   createTestDatabase,
   migrateAsMigrator,
+  queryAs,
   type TestDatabase,
 } from "./support/postgres.js";
 
@@ -273,6 +275,57 @@ describe("storage port conformance: PostgresStorage only", { skip: POSTGRES_SKIP
     } finally {
       await refused.close();
       await opened.database.admin(`DROP ROLE ${refusedRole}`);
+      await opened.dispose();
+    }
+  });
+
+  test("C13 query and connection timeouts resolve promptly rather than waiting indefinitely", async () => {
+    const opened = await openPostgres();
+    const limited = createPostgresStorage({
+      mode: "local",
+      connectionString: opened.database.urlAs(WRITER_ROLE),
+      maxConnections: 1,
+      connectionTimeoutMillis: 200,
+      queryTimeoutMillis: 500,
+    });
+    const lock = new pg.Client({ connectionString: opened.database.urlAs(MIGRATOR_ROLE) });
+    await lock.connect();
+    try {
+      await lock.query("BEGIN");
+      await lock.query("LOCK TABLE audit_records IN ACCESS EXCLUSIVE MODE");
+      const started = Date.now();
+      const first = limited.put(TENANT_ALPHA, record());
+      await waitForBlockedInsert(opened.database);
+      const second = limited.put(TENANT_ALPHA, record());
+      const [firstResult, secondResult] = await Promise.all([first, second]);
+      const elapsed = Date.now() - started;
+      assert.deepEqual(firstResult, { kind: "indeterminate" });
+      assert.deepEqual(secondResult, { kind: "failed", reason: "backend" });
+      assert.ok(elapsed < 3_000, `timeouts took ${elapsed}ms, expected < 3000ms`);
+      await lock.query("ROLLBACK");
+    } finally {
+      await lock.end();
+      await limited.close();
+      await opened.dispose();
+    }
+  });
+
+  test("C14 SQLSTATE 40003 (statement_completion_unknown) maps to indeterminate", async () => {
+    const opened = await openPostgres();
+    try {
+      await queryAs(opened.database, MIGRATOR_ROLE, async (client) => {
+        await client.query(`
+          CREATE FUNCTION raise_40003() RETURNS trigger LANGUAGE plpgsql AS $$
+          BEGIN
+            RAISE EXCEPTION 'statement completion unknown' USING ERRCODE = '40003';
+          END $$
+        `);
+        await client.query(
+          "CREATE TRIGGER fail_40003 BEFORE INSERT ON audit_records FOR EACH ROW EXECUTE FUNCTION raise_40003()",
+        );
+      });
+      assert.deepEqual(await opened.port.put(TENANT_ALPHA, record()), { kind: "indeterminate" });
+    } finally {
       await opened.dispose();
     }
   });

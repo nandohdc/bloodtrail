@@ -8,6 +8,7 @@
 import { isBuiltin } from "node:module";
 import { readdir, readFile } from "node:fs/promises";
 import { resolve } from "node:path";
+import ts from "typescript";
 
 // The design caps third-party runtime dependencies at `pg` and
 // `@aws-sdk/rds-signer`; the collector library is the one first-party one.
@@ -36,35 +37,122 @@ export const FORBIDDEN_EXPORT_TERMS = Object.freeze([
   "exporter", "siem", "analytics", "detection", "browser", "telemetry", "queue", "outbox", "storage",
 ]);
 
+const CODE_ARTIFACT = /\.(?:[cm]?js|d\.[cm]?ts)$/;
+const DECLARATION_ARTIFACT = /\.d\.[cm]?ts$/;
+const FORBIDDEN_BUILTIN_LOADERS = new Set([
+  "getBuiltinModule",
+  "binding",
+  "_linkedBinding",
+  "dlopen",
+]);
+const FORBIDDEN_DYNAMIC_GLOBALS = new Set(["eval", "Function", "globalThis"]);
+const NON_REFERENCE_PARENT_KINDS = new Set([
+  ts.SyntaxKind.PropertyAssignment,
+  ts.SyntaxKind.MethodDeclaration,
+  ts.SyntaxKind.PropertyDeclaration,
+  ts.SyntaxKind.GetAccessor,
+  ts.SyntaxKind.SetAccessor,
+  ts.SyntaxKind.VariableDeclaration,
+  ts.SyntaxKind.FunctionDeclaration,
+  ts.SyntaxKind.ClassDeclaration,
+  ts.SyntaxKind.Parameter,
+  ts.SyntaxKind.BindingElement,
+]);
+
 export function forbiddenNamePattern(terms) {
   return new RegExp(`(?:^|[./_-])(${terms.join("|")})(?:[./_-]|$)`, "i");
 }
 
-// TypeScript emits each static import or export declaration on one line of the
-// shipped JavaScript and declaration files, so the emitted syntax is read
-// directly, line by line.
-function quotedSpecifierAt(text, start) {
-  const quote = text[start];
-  if (quote !== "\"" && quote !== "'") return null;
-  const end = text.indexOf(quote, start + 1);
-  return end > start + 1 ? text.slice(start + 1, end) : null;
+function scriptKindFor(file) {
+  if (file.endsWith(".mjs") || file.endsWith(".cjs") || file.endsWith(".js")) return ts.ScriptKind.JS;
+  return ts.ScriptKind.TS;
 }
 
-function staticImportSpecifier(line) {
-  const declaration = line.trimStart();
-  const isImport = declaration.startsWith("import ");
-  if (!isImport && !declaration.startsWith("export ")) return null;
-  const bare = isImport ? quotedSpecifierAt(declaration, "import ".length) : null;
-  if (bare !== null) return bare;
-  const fromIndex = declaration.lastIndexOf(" from ");
-  return fromIndex === -1 ? null : quotedSpecifierAt(declaration, fromIndex + " from ".length);
+function stringLiteralText(node) {
+  if (!node) return null;
+  if (ts.isStringLiteral(node) || ts.isNoSubstitutionTemplateLiteral(node)) return node.text;
+  return null;
 }
 
-export function staticImportSpecifiers(content) {
-  return content
-    .split("\n")
-    .map((line) => staticImportSpecifier(line.endsWith("\r") ? line.slice(0, -1) : line))
-    .filter((specifier) => specifier !== null);
+function isPropertyLabelIdentifier(node) {
+  const parent = node.parent;
+  if (!parent) return false;
+  if (ts.isPropertyAccessExpression(parent)) return parent.name === node;
+  if (ts.isQualifiedName(parent)) return parent.right === node;
+  if (NON_REFERENCE_PARENT_KINDS.has(parent.kind)) return parent.name === node;
+  return false;
+}
+
+function recordModuleSpecifier(node, label, specifiers, violations) {
+  const literal = stringLiteralText(node);
+  if (literal !== null) {
+    specifiers.push(literal);
+    return;
+  }
+  violations.push(`${label} with non-literal specifier`);
+}
+
+function callLabel(node) {
+  if (node.expression.kind === ts.SyntaxKind.ImportKeyword) return "dynamic import";
+  if (ts.isIdentifier(node.expression) && node.expression.text === "require") return "require()";
+  return null;
+}
+
+function inspectCallExpression(node, specifiers, violations) {
+  const label = callLabel(node);
+  if (label === null) return;
+  const specifier = node.arguments.length === 1 ? node.arguments[0] : undefined;
+  recordModuleSpecifier(specifier, label, specifiers, violations);
+}
+
+function inspectPropertyAccess(node, violations) {
+  const loader = node.name.text;
+  if (FORBIDDEN_BUILTIN_LOADERS.has(loader)) {
+    violations.push(`forbidden built-in loader "${loader}"`);
+  }
+}
+
+function inspectElementAccess(node, violations) {
+  const key = stringLiteralText(node.argumentExpression);
+  if (key !== null && FORBIDDEN_BUILTIN_LOADERS.has(key)) {
+    violations.push(`forbidden built-in loader "${key}"`);
+  }
+}
+
+function inspectIdentifier(node, isDeclaration, violations) {
+  if (isDeclaration) return;
+  if (!FORBIDDEN_DYNAMIC_GLOBALS.has(node.text)) return;
+  if (isPropertyLabelIdentifier(node)) return;
+  violations.push(`forbidden dynamic global "${node.text}"`);
+}
+
+export function inspectShippedArtifact(file, content) {
+  const sourceFile = ts.createSourceFile(file, content, ts.ScriptTarget.ESNext, true, scriptKindFor(file));
+  const isDeclaration = DECLARATION_ARTIFACT.test(file);
+  const specifiers = [];
+  const violations = [];
+
+  function visit(node) {
+    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+      if (node.moduleSpecifier) recordModuleSpecifier(node.moduleSpecifier, "module declaration", specifiers, violations);
+    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+      recordModuleSpecifier(node.moduleReference.expression, "import=", specifiers, violations);
+    } else if (ts.isImportTypeNode(node)) {
+      recordModuleSpecifier(node.argument, "import-type", specifiers, violations);
+    } else if (ts.isCallExpression(node)) {
+      inspectCallExpression(node, specifiers, violations);
+    } else if (ts.isPropertyAccessExpression(node) && !isDeclaration) {
+      inspectPropertyAccess(node, violations);
+    } else if (ts.isElementAccessExpression(node) && !isDeclaration) {
+      inspectElementAccess(node, violations);
+    } else if (ts.isIdentifier(node)) {
+      inspectIdentifier(node, isDeclaration, violations);
+    }
+    ts.forEachChild(node, visit);
+  }
+
+  visit(sourceFile);
+  return { specifiers, violations };
 }
 
 // Classifies one specifier: "relative", "package" (an approved runtime
@@ -80,15 +168,17 @@ export function classifySpecifier(specifier) {
   return { kind: "violation", reason: `undeclared dependency "${specifier}"` };
 }
 
-// Every authored artifact under dist/ with the specifiers it imports.
+// Every shipped artifact under dist/ with the specifiers and violations found in its AST.
 export async function shippedImports(packageRoot) {
   const distDir = resolve(packageRoot, "dist");
   const files = (await readdir(distDir, { recursive: true }))
-    .filter((file) => file.endsWith(".js") || file.endsWith(".d.ts"));
+    .map((file) => file.split("\\").join("/"))
+    .filter((file) => CODE_ARTIFACT.test(file));
   const artifacts = [];
   for (const file of files) {
     const content = await readFile(resolve(distDir, file), "utf8");
-    artifacts.push({ file, specifiers: staticImportSpecifiers(content) });
+    const parsed = inspectShippedArtifact(file, content);
+    artifacts.push({ file, specifiers: parsed.specifiers, violations: parsed.violations });
   }
   return artifacts;
 }

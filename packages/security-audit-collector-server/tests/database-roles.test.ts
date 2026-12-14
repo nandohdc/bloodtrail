@@ -31,6 +31,11 @@ const SCOPE: StorageScope = { kind: "tenant", tenantId: "tenant_alpha" };
 // when a statement is wrongly allowed.
 const PRIVILEGED_STATEMENTS: ReadonlyArray<readonly [string, string]> = [
   ["CREATE", "CREATE TABLE writer_probe (id integer)"],
+  ["CREATE TEMP TABLE", "CREATE TEMP TABLE writer_temp_probe (id integer)"],
+  ["CREATE VIEW", "CREATE VIEW writer_view_probe AS SELECT 1"],
+  ["CREATE TEMP VIEW", "CREATE TEMP VIEW writer_temp_view_probe AS SELECT 1"],
+  ["CREATE FUNCTION", "CREATE FUNCTION writer_fn_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'"],
+  ["CREATE TEMP FUNCTION", "CREATE FUNCTION pg_temp.writer_temp_fn_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'"],
   ["DROP", "DROP TABLE audit_records"],
   ["DELETE", "DELETE FROM audit_records"],
   ["TRUNCATE", "TRUNCATE audit_records"],
@@ -63,7 +68,7 @@ async function withMigratedDatabase(run: (database: TestDatabase) => Promise<voi
 }
 
 describe("database roles", { skip: POSTGRES_SKIP }, () => {
-  test("D1 the writer is refused CREATE, DROP, DELETE and TRUNCATE", () =>
+  test("D1 the writer is refused CREATE (tables, views, functions, including temp), DROP, DELETE and TRUNCATE", () =>
     withMigratedDatabase(async (database) => {
       assert.deepEqual(await queryAs(database, WRITER_ROLE, permittedFor), []);
     }));

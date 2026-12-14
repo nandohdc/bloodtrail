@@ -34,7 +34,10 @@ const artifacts = await shippedImports(packageRoot);
 assert(artifacts.length > 0, "no shipped artifacts found in dist/");
 const violations = [];
 let inspected = 0;
-for (const { file, specifiers } of artifacts) {
+for (const { file, specifiers, violations: astViolations } of artifacts) {
+  for (const reason of astViolations) {
+    violations.push(`dist/${file}: ${reason}`);
+  }
   for (const specifier of specifiers) {
     inspected += 1;
     const verdict = classifySpecifier(specifier);

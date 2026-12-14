@@ -48,6 +48,7 @@ export async function migrate(client: MigrationClient, options: MigrationOptions
     await client.query(CREATE_TABLE);
     await client.query("REVOKE ALL ON TABLE audit_records FROM PUBLIC");
     await ensureLoginRole(client, writer);
+    await revokeSchemaAndTempPrivileges(client, writer);
     await client.query(`REVOKE ALL ON TABLE audit_records FROM ${writer}`);
     await client.query(`GRANT SELECT, INSERT ON TABLE audit_records TO ${writer}`);
     await client.query("COMMIT");
@@ -55,6 +56,14 @@ export async function migrate(client: MigrationClient, options: MigrationOptions
     await client.query("ROLLBACK");
     throw error;
   }
+}
+
+async function revokeSchemaAndTempPrivileges(client: MigrationClient, writer: string): Promise<void> {
+  await client.query("REVOKE CREATE ON SCHEMA public FROM PUBLIC");
+  await client.query(`REVOKE CREATE ON SCHEMA public FROM ${writer}`);
+  await client.query(
+    `DO $$ BEGIN EXECUTE format('REVOKE TEMP, CREATE ON DATABASE %I FROM PUBLIC', current_database()); EXECUTE format('REVOKE TEMP, CREATE ON DATABASE %I FROM %I', current_database(), '${writer}'); END $$`,
+  );
 }
 
 // One statement, so two migrations racing on a fresh cluster both succeed:

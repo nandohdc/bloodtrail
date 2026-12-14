@@ -128,3 +128,53 @@ test("G6 the storage token is permitted for src/postgres-storage.ts alone", () =
   });
   assertFails(exportCopy, "scripts/check-scope.mjs", /package\.json: forbidden storage export/);
 });
+
+test("G7 dynamic imports of forbidden built-ins, undeclared packages, or non-literals fail both gates", () => {
+  const builtinCopy = copyPackage();
+  plant(builtinCopy, "dist/index.js", 'export const loadChild = () => import("node:child_process");');
+  assertFails(builtinCopy, "scripts/check-dependencies.mjs", /forbidden built-in "node:child_process"/);
+  assertFails(builtinCopy, "scripts/check-scope.mjs", /forbidden built-in "node:child_process"/);
+
+  const pkgCopy = copyPackage();
+  plant(pkgCopy, "dist/migrate.js", 'export const loadPad = () => import("left-pad");');
+  assertFails(pkgCopy, "scripts/check-dependencies.mjs", /undeclared dependency "left-pad"/);
+  assertFails(pkgCopy, "scripts/check-scope.mjs", /undeclared dependency "left-pad"/);
+
+  const nonLiteralCopy = copyPackage();
+  plant(nonLiteralCopy, "dist/index.js", 'export const loadDynamic = (name) => import(name);');
+  assertFails(nonLiteralCopy, "scripts/check-dependencies.mjs", /dynamic import with non-literal specifier/);
+  assertFails(nonLiteralCopy, "scripts/check-scope.mjs", /dynamic import with non-literal specifier/);
+});
+
+test("G8 process.getBuiltinModule and dynamic global loaders fail both gates", () => {
+  const getterCopy = copyPackage();
+  plant(getterCopy, "dist/index.js", 'export const mod = process.getBuiltinModule("node:child_process");');
+  assertFails(getterCopy, "scripts/check-dependencies.mjs", /forbidden built-in loader "getBuiltinModule"/);
+  assertFails(getterCopy, "scripts/check-scope.mjs", /forbidden built-in loader "getBuiltinModule"/);
+
+  const aliasedCopy = copyPackage();
+  plant(aliasedCopy, "dist/migrate.js", 'const getMod = process.getBuiltinModule; export { getMod };');
+  assertFails(aliasedCopy, "scripts/check-dependencies.mjs", /forbidden built-in loader "getBuiltinModule"/);
+  assertFails(aliasedCopy, "scripts/check-scope.mjs", /forbidden built-in loader "getBuiltinModule"/);
+
+  const bracketCopy = copyPackage();
+  plant(bracketCopy, "dist/index.js", 'export const m = process["getBuiltinModule"]("node:fs");');
+  assertFails(bracketCopy, "scripts/check-dependencies.mjs", /forbidden built-in loader "getBuiltinModule"/);
+  assertFails(bracketCopy, "scripts/check-scope.mjs", /forbidden built-in loader "getBuiltinModule"/);
+
+  const globalCopy = copyPackage();
+  plant(globalCopy, "dist/index.js", 'export const ev = globalThis.eval;');
+  assertFails(globalCopy, "scripts/check-dependencies.mjs", /forbidden dynamic global/);
+  assertFails(globalCopy, "scripts/check-scope.mjs", /forbidden dynamic global/);
+});
+
+test("G9 require() and dynamic relative storage imports fail their gates", () => {
+  const requireCopy = copyPackage();
+  plant(requireCopy, "dist/index.js", 'const req = require("node:fs"); export { req };');
+  assertFails(requireCopy, "scripts/check-dependencies.mjs", /forbidden built-in "node:fs"/);
+  assertFails(requireCopy, "scripts/check-scope.mjs", /forbidden built-in "node:fs"/);
+
+  const storageCopy = copyPackage();
+  plant(storageCopy, "dist/index.js", 'export const s = () => import("./s3-storage.js");');
+  assertFails(storageCopy, "scripts/check-scope.mjs", /dist\/index\.js: forbidden storage import "\.\/s3-storage\.js"/);
+});

@@ -32,16 +32,27 @@ export interface PostgresStorageConfig {
   readonly connectionString: string;
   readonly supportedVersions?: ReadonlyArray<string>;
   readonly maxConnections?: number;
+  readonly connectionTimeoutMillis?: number;
+  readonly queryTimeoutMillis?: number;
+  readonly keepAliveInitialDelayMillis?: number;
 }
 
 export interface PostgresStorage extends StoragePort {
   close(): Promise<void>;
 }
 
+const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
+const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
+const DEFAULT_KEEPALIVE_INITIAL_DELAY_MS = 5_000;
+
+// SQLSTATE `40003` (`statement_completion_unknown`) leaves transaction effect
+// unknown despite sitting in class `40`, so it always maps to `indeterminate`.
+const INDETERMINATE_SQLSTATES: ReadonlySet<string> = new Set(["40003"]);
+
 // SQLSTATE classes whose errors abort the statement, in autocommit, before
-// anything commits: data exceptions, integrity violations, invalid
-// transaction state or authorization, rollbacks, syntax or access-rule
-// violations, insufficient resources and program limits.
+// anything commits (excluding `40003` above): data exceptions, integrity
+// violations, invalid transaction state or authorization, rollbacks, syntax
+// or access-rule violations, insufficient resources and program limits.
 const NO_EFFECT_SQLSTATE_CLASSES: ReadonlySet<string> = new Set(["22", "23", "25", "28", "40", "42", "53", "54"]);
 
 const INSERT =
@@ -74,7 +85,14 @@ class PostgresBackend implements PostgresStorage {
   #closed = false;
 
   constructor(config: PostgresStorageConfig) {
-    this.#pool = new pg.Pool({ connectionString: config.connectionString, max: config.maxConnections ?? 4 });
+    this.#pool = new pg.Pool({
+      connectionString: config.connectionString,
+      max: config.maxConnections ?? 4,
+      connectionTimeoutMillis: config.connectionTimeoutMillis ?? DEFAULT_CONNECTION_TIMEOUT_MS,
+      query_timeout: config.queryTimeoutMillis ?? DEFAULT_QUERY_TIMEOUT_MS,
+      keepAlive: true,
+      keepAliveInitialDelayMillis: config.keepAliveInitialDelayMillis ?? DEFAULT_KEEPALIVE_INITIAL_DELAY_MS,
+    });
     // An idle connection the server drops is reported by the next operation
     // that uses it; it must not end the process.
     this.#pool.on("error", ignore);
@@ -200,6 +218,7 @@ function writeFailure(error: unknown): PutResult {
   const code = (error as { readonly code?: unknown } | null)?.code;
   if (typeof code !== "string") return { kind: "indeterminate" };
   if (code.length !== 5) return { kind: "indeterminate" };
+  if (INDETERMINATE_SQLSTATES.has(code)) return { kind: "indeterminate" };
   if (NO_EFFECT_SQLSTATE_CLASSES.has(code.slice(0, 2))) {
     return { kind: "failed", reason: "backend" };
   }
