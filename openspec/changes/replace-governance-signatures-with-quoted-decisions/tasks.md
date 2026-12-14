@@ -6,7 +6,8 @@
   `software-design-pattern-governance` and `contract-reuse-assessment`. Verify that
   `npx -y @fission-ai/openspec@1.9.0 validate replace-governance-signatures-with-quoted-decisions --strict` passes.
   Passed on the proposal commit titled
-  `docs(openspec): propose replace-governance-signatures-with-quoted-decisions (#1004)`.
+  `docs(openspec): propose replace-governance-signatures-with-quoted-decisions (#1004)` and re-validated after
+  pinning the baseline to `7bf9603` in `docs(openspec): pin S1 proposal baseline to 7bf9603 and tighten owner quotes (#1004)`.
 - [x] 1.2 Author `assessment.source.json`, then generate `assessment.json` from it. The assessment is full and
   matches `governance_core_path`, `canonical_capability_requirement` and `security_sensitive_behavior`. Verify three
   things:
@@ -18,7 +19,8 @@
 
   On the proposal commit titled
   `docs(openspec): propose replace-governance-signatures-with-quoted-decisions (#1004)`, `--check` and the
-  assessment phase passed, and the commit added nine files, all in this change's directory.
+  assessment phase passed, and the commit added nine files, all in this change's directory; both checks and `--strict`
+  also pass on the Antigravity follow-up commit (`docs(openspec): pin S1 proposal baseline to 7bf9603 and tighten owner quotes (#1004)`).
 - [ ] 1.3 The owner merges the proposal PR as a merge commit. Record the proposal commit and the merge commit here.
 
 ## 2. Tests at the governance-checker seam, red first

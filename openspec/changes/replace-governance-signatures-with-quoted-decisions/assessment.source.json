@@ -117,7 +117,7 @@
       "forces": [
         "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\"."
       ],
-      "reason": "The owner selected removing all signature checks; an advisory check still needs registered keys and signing setup, which the owner's typed words reject, and a warning nobody acts on is not evidence."
+      "reason": "The owner selected \"All signature checks (Recommended)\" and typed \"this sign thing is so stupid because only me are coding\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29); an advisory check still needs registered keys and signing setup, which the owner's typed words reject, and a warning nobody acts on is not evidence."
     },
     "approach-drop-signatures-without-replacement": {
       "forces": [
@@ -214,6 +214,6 @@
     "trust_boundary": "The trust boundary moves from the holder of a registered signing key to the author of a quoted, linked record plus the reviewer who matches it; the owner's merge of every PR remains the final control."
   },
   "ordering": {
-    "proposal_baseline_commit": "63a051918046de44bd751cd93c1bd4b86f1864fd"
+    "proposal_baseline_commit": "7bf9603a440f580f578d48d3dbc8d0b7a7fb9201"
   }
 }

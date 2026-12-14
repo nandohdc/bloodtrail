@@ -12,9 +12,8 @@ project's own working model.
   normative-precedence review binding, the contract-reuse exemption and the path-widening acknowledgement each
   require a record with `signed: true` and a reviewer `signedAt` date.
 
-The project has one coder: the owner. The owner decided to remove the requirement and every signature check, in a
-change of its own that lands after workstream F's implementation. These decisions were given in Claude Code session
-`fbc06a8f-dff5-40e6-b365-2567f93ccc26` on 2026-11-29 and are recorded on #972 at
+The project has one coder: the owner. The owner gave these decisions in Claude Code session
+`fbc06a8f-dff5-40e6-b365-2567f93ccc26` on 2026-11-29, recorded on #972 at
 https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899:
 
 - typed (`22:29:00Z`): `"this sign thing is so stupid because only me are coding"`
@@ -22,8 +21,8 @@ https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899:
 - selected for `"Scope of the signature removal"` (`22:31:45Z`): `"All signature checks (Recommended)"`
 - selected for `"Where the removal lands"` (`22:31:45Z`): `"Own change, after F lands (Recommended)"`
 
-F's implementation landed in G5 (#1012, merge commit `2bd7609`), so this change opens now. Workstream F's own
-`FOLD` waits for this change's fold (`PLAN.md` steps S1–S3 and G6).
+`PLAN.md` (steps G5, S1–S3, and G6) schedules this change after workstream F's implementation (G5, #1012, merge
+commit `2bd7609`) and folds it before workstream F's unsigned `FOLD` (G6), so this change opens now.
 
 A signature was the only mechanical evidence that an authorization came from the owner. Removing it without a
 replacement would let any record claim the owner's authority. This change therefore replaces the signature with

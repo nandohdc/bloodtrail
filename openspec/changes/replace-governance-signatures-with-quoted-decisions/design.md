@@ -2,10 +2,11 @@
 
 ## Context
 
-See `proposal.md` (Why). This change is proposed against `main` at `63a0519`. By then workstream F's
-implementation had integrated in G5 (#1012, `2bd7609`) and F's task 1.3 had been ticked (#1013).
+See `proposal.md` (Why). This change is proposed against `main` at `7bf9603`. By then workstream F's
+implementation had integrated in G5 (#1012, `2bd7609`), F's task 1.3 had been ticked (#1013), and P4's
+manifest-count prerequisite (#1014) had landed.
 
-### Inventory of signature checks on `main` at `63a0519`
+### Inventory of signature checks on `main` at `7bf9603`
 
 There are two kinds of check. A **cryptographic** check runs `git verify-commit` against a public key. A **declared**
 check reads a `signed` field that the record writes about itself.
