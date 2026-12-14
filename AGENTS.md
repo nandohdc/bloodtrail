@@ -16,7 +16,7 @@ This repository has no root `package.json`; run npm commands within a workspace 
 
 ## Build, Test, and Development Commands
 
-- **Product test loop (~45s local across all seven workspaces — use during active development):**
+- **Product test loop (all seven workspaces; ~45s local baseline measured 2026-09-10 with five workspaces — use during active development):**
   - `make` (or `make test` / `make runtime-gates`): bare root entry point running the loop across every declared workspace (server PostgreSQL suites skip with a `"NOT run"` notice unless `COLLECTOR_TEST_PG_URL` is set). `.github/scripts/check-package-discovery.mjs` asserts the recipe actually invokes each one, so a package cannot be silently skipped (#412).
   - `npm run test:matrix --prefix packages/security-audit-sdk-core`: fast SDK core product test loop (~25s local) across its matrix-safe checks (or `make sdk`, ~40s local).
   - `npm run validate --prefix packages/security-audit-sdk-node`: typecheck, build, tests, scope, frozen exports, dependencies, and package contents for the Node binding.
@@ -25,7 +25,7 @@ This repository has no root `package.json`; run npm commands within a workspace 
   - `npm run validate --prefix packages/security-audit-collector-server`: typecheck, build, tests, scope, dependencies, and package contents for the collector server (reads `COLLECTOR_TEST_PG_URL`).
   - `npm run validate --prefix contracts/security-audit`: validate generated contract artifacts and contract tests (~1s local) (or `make contract`).
   - `npm run lint --prefix research/browser-telemetry && npm test --prefix research/browser-telemetry`: check the research harness (~3s local) (or `make research`).
-- **Full governance-gate chains (~13-20min local across all seven workspaces — run before pushing):**
+- **Full governance-gate chains (all seven workspaces; ~13-20min local baseline measured 2026-09-10 with five workspaces — run before pushing):**
   - `make governance-gates`: runs full validation across every declared workspace, including a throwaway `postgres:17` container for `packages/security-audit-collector-server` when `COLLECTOR_TEST_PG_URL` is unset (states cost upfront before executing).
   - `npm run validate --prefix packages/security-audit-sdk-core`: complete SDK core validation chain (~12-20min on its own). 94-95% of it is `test:verification` (mutation testing proving governance gates fail closed, not product test assertions).
   - `npm run validate --prefix packages/security-audit-sdk-node`: Node binding validation chain, including the frozen-export check.

@@ -147,28 +147,31 @@
   - the packed install passes;
   - the coverage thresholds are enforced.
 
-  Completed in P4 (#979, commits `ab9f046`, `41ae84e`, `365d2af`, `754d575`): private `UNLICENSED` workspace
+  Completed in P4 (#979, commits `ab9f046`, `41ae84e`, `365d2af`, `754d575`, `b8aa157`): private `UNLICENSED` workspace
   `packages/security-audit-collector-server` depending on `@bloodtrail/security-audit-collector` (`file:`),
   `pg` (`8.23.1`), and `@aws-sdk/rds-signer` (`3.1175.0`), registered in `DECLARED_PACKAGES` (7th workspace),
   `Makefile`, `.github/workflows/ci.yml` (`postgres:17` service in `sdk` and `coverage`, plus `sonar`),
   `sonar-project.properties`, and `RELEASING.md`. `npm audit --omit=dev` and `--audit-level=low` report `0`
-  vulnerabilities; `check-package-discovery.mjs` and `.github/scripts/*.test.mjs` (192/192) pass; mutation
-  controls `G0`–`G6` pass (including `G6` storage-token restriction failing on planted `s3-storage` and passing
-  cleanly); packed production-only install passes; `test:coverage` passes (`96.03%` lines >= 90%, `88.73%`
-  branches >= 80%).
+  vulnerabilities; `check-package-discovery.mjs` and `.github/scripts/*.test.mjs` (192/192) pass; AST-based
+  gate mutation controls `G0`–`G9` pass (dynamic `import()`, `require()`, non-literal specifiers,
+  `process.getBuiltinModule`/dynamic globals, and `G6` storage-token restriction); packed production-only
+  install passes; `test:coverage` passes (`96.99%` lines >= 90%, `86.90%` branches >= 80%, `94.74%` funcs).
 - [x] 2.6 Extract the storage-port conformance suite so it runs against both `SqliteStorage` and `PostgresStorage`,
   and implement `PostgresStorage` with the design D4 schema and result mapping. Verify that the suite passes against
   a `postgres` service container in CI, and that a severed-connection test reports `indeterminate`. Create the
   migrator and writer roles in the migration (design D4), and verify that the writer is refused `CREATE`,
   `DROP`, `DELETE` and `TRUNCATE`, and that a planted `DELETE` grant makes that test fail.
 
-  Completed in P4 (#979, commits `ab9f046`, `365d2af`): `PostgresStorage` (`src/postgres-storage.ts`) and
-  `migrate()` (`src/migrate.ts`) create `audit_records` (no secondary index), `collector_migrator`, and
-  `collector_writer` (`SELECT`, `INSERT` only, revoking stray grants on re-run). Shared conformance suite
-  `C1`–`C10` passes against both `SqliteStorage` (`:memory:`) and `PostgresStorage` (`postgres:17`), plus
-  PostgreSQL-only `C11` (severed connection -> `indeterminate`) and `C12` (refused login -> `failed`), and
-  role suite `D1`–`D6` (refused `CREATE`/`DROP`/`DELETE`/`TRUNCATE`, planted `DELETE` grant caught by `D2`,
-  `StoragePort`-only verification in `D4`), 35/35 passing after 11/28 pass (17 fail) in stub red-proof.
+  Completed in P4 (#979, commits `ab9f046`, `365d2af`, `8fb1e57`, `b8aa157`): `PostgresStorage` (`src/postgres-storage.ts`)
+  and `migrate()` (`src/migrate.ts`) create `audit_records` (no secondary index), `collector_migrator`, and
+  `collector_writer` (`SELECT`, `INSERT` only, revoking `CREATE` on `public` schema, `TEMP`/`CREATE` on the
+  database, and stray table grants on every run), with explicit `pg.Pool` connection, query, and keepalive
+  timeouts and SQLSTATE `40003` (`statement_completion_unknown`) mapped to `indeterminate`. Shared conformance
+  suite `C1`–`C10` passes against both `SqliteStorage` (`:memory:`) and `PostgresStorage` (`postgres:17`), plus
+  PostgreSQL-only `C11` (severed connection -> `indeterminate`), `C12` (refused login -> `failed`), `C13`
+  (connect/query timeouts), and `C14` (`40003` -> `indeterminate`), and role suite `D1`–`D6` (refused
+  `CREATE` tables/views/functions including `pg_temp`, `DROP`, `DELETE`, `TRUNCATE`, planted `DELETE` grant
+  caught by `D2`, `StoragePort`-only verification in `D4`), 40/40 passing on `postgres:17`.
 - [ ] 2.7 Add the database connection layer: IAM tokens through `@aws-sdk/rds-signer` with connection lifetime under
   15 minutes, `verify-full` TLS against the bundled RDS CA, and the `COLLECTOR_DB_MODE=local` switch. Verify with
   tests that an untrusted certificate is refused, that a token is requested once per new connection, and that
