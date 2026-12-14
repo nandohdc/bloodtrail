@@ -38,6 +38,7 @@ export const FORBIDDEN_EXPORT_TERMS = Object.freeze([
 ]);
 
 const CODE_ARTIFACT = /\.(?:[cm]?js|d\.[cm]?ts)$/;
+const JS_ARTIFACT = /\.[cm]?js$/;
 const DECLARATION_ARTIFACT = /\.d\.[cm]?ts$/;
 const FORBIDDEN_BUILTIN_LOADERS = new Set([
   "getBuiltinModule",
@@ -64,8 +65,7 @@ export function forbiddenNamePattern(terms) {
 }
 
 function scriptKindFor(file) {
-  if (file.endsWith(".mjs") || file.endsWith(".cjs") || file.endsWith(".js")) return ts.ScriptKind.JS;
-  return ts.ScriptKind.TS;
+  return JS_ARTIFACT.test(file) ? ts.ScriptKind.JS : ts.ScriptKind.TS;
 }
 
 function stringLiteralText(node) {
@@ -119,11 +119,43 @@ function inspectElementAccess(node, violations) {
   }
 }
 
-function inspectIdentifier(node, isDeclaration, violations) {
-  if (isDeclaration) return;
+function inspectIdentifier(node, violations) {
   if (!FORBIDDEN_DYNAMIC_GLOBALS.has(node.text)) return;
   if (isPropertyLabelIdentifier(node)) return;
   violations.push(`forbidden dynamic global "${node.text}"`);
+}
+
+function inspectModuleNode(node, specifiers, violations) {
+  if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
+    if (node.moduleSpecifier) recordModuleSpecifier(node.moduleSpecifier, "module declaration", specifiers, violations);
+    return;
+  }
+  if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
+    recordModuleSpecifier(node.moduleReference.expression, "import=", specifiers, violations);
+    return;
+  }
+  if (ts.isImportTypeNode(node)) {
+    recordModuleSpecifier(node.argument, "import-type", specifiers, violations);
+  }
+}
+
+function inspectRuntimeNode(node, isDeclaration, specifiers, violations) {
+  if (ts.isCallExpression(node)) {
+    inspectCallExpression(node, specifiers, violations);
+    return;
+  }
+  if (isDeclaration) return;
+  if (ts.isPropertyAccessExpression(node)) {
+    inspectPropertyAccess(node, violations);
+    return;
+  }
+  if (ts.isElementAccessExpression(node)) {
+    inspectElementAccess(node, violations);
+    return;
+  }
+  if (ts.isIdentifier(node)) {
+    inspectIdentifier(node, violations);
+  }
 }
 
 export function inspectShippedArtifact(file, content) {
@@ -133,21 +165,8 @@ export function inspectShippedArtifact(file, content) {
   const violations = [];
 
   function visit(node) {
-    if (ts.isImportDeclaration(node) || ts.isExportDeclaration(node)) {
-      if (node.moduleSpecifier) recordModuleSpecifier(node.moduleSpecifier, "module declaration", specifiers, violations);
-    } else if (ts.isImportEqualsDeclaration(node) && ts.isExternalModuleReference(node.moduleReference)) {
-      recordModuleSpecifier(node.moduleReference.expression, "import=", specifiers, violations);
-    } else if (ts.isImportTypeNode(node)) {
-      recordModuleSpecifier(node.argument, "import-type", specifiers, violations);
-    } else if (ts.isCallExpression(node)) {
-      inspectCallExpression(node, specifiers, violations);
-    } else if (ts.isPropertyAccessExpression(node) && !isDeclaration) {
-      inspectPropertyAccess(node, violations);
-    } else if (ts.isElementAccessExpression(node) && !isDeclaration) {
-      inspectElementAccess(node, violations);
-    } else if (ts.isIdentifier(node)) {
-      inspectIdentifier(node, isDeclaration, violations);
-    }
+    inspectModuleNode(node, specifiers, violations);
+    inspectRuntimeNode(node, isDeclaration, specifiers, violations);
     ts.forEachChild(node, visit);
   }
 
