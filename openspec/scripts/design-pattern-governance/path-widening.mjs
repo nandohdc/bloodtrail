@@ -222,16 +222,32 @@ function ownerDecisionCarrierProblem(_field, record, context) {
 
 /** Returns null when an ownerDecision entry is valid, or the bounded diagnostic code on failure. */
 export function ownerDecisionProblemCode(entry) {
+  const shapeCode = ownerDecisionEntryShapeCode(entry);
+  if (shapeCode !== null) return shapeCode;
+  if (!isTrimmedText(entry.quote)) return "owner-decision-quote-invalid";
+  return ownerDecisionMetaCode(entry);
+}
+
+function ownerDecisionEntryShapeCode(entry) {
   if (entry === undefined) return "owner-decision-missing";
   if (!isRecord(entry)) return "owner-decision-shape";
-  if (Object.keys(entry).some((key) => !OWNER_DECISION_KEYS.includes(key))) return "owner-decision-shape";
-  if (!isTrimmedText(entry.quote)) return "owner-decision-quote-invalid";
+  return Object.keys(entry).some((key) => !OWNER_DECISION_KEYS.includes(key)) ? "owner-decision-shape" : null;
+}
+
+function ownerDecisionMetaCode(entry) {
   if (!OWNER_DECISION_KINDS.includes(entry.kind)) return "owner-decision-shape";
-  if (entry.question !== undefined && !isTrimmedText(entry.question)) return "owner-decision-shape";
+  if (!isOptionalTrimmedText(entry.question)) return "owner-decision-shape";
   if (entry.kind === "selected" && !isTrimmedText(entry.question)) return "owner-decision-shape";
-  if (entry.session !== undefined && !isTrimmedText(entry.session)) return "owner-decision-shape";
-  if (typeof entry.link !== "string" || !OWNER_DECISION_LINK.test(entry.link)) return "owner-decision-link-invalid";
-  return null;
+  if (!isOptionalTrimmedText(entry.session)) return "owner-decision-shape";
+  return isOwnerDecisionLink(entry.link) ? null : "owner-decision-link-invalid";
+}
+
+function isOptionalTrimmedText(value) {
+  return value === undefined || isTrimmedText(value);
+}
+
+function isOwnerDecisionLink(link) {
+  return typeof link === "string" && OWNER_DECISION_LINK.test(link);
 }
 
 /** Returns null when a governanceRecords[] entry is either legacy at baseline or has a valid ownerDecision. */
