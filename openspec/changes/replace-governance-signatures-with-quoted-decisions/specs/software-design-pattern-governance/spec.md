@@ -39,7 +39,7 @@ Every catalog pattern entry SHALL define versioned invariant IDs. A named-patter
 - **WHEN** a required invariant has no implementation task or verification evidence ID
 - **THEN** implementation verification SHALL reject the change
 
-### Requirement: R15 — One governance record binds frozen technical content
+### Requirement: R15 — One signed governance record binds frozen technical content
 Technical review and the project-owner decision SHALL be recorded as a single governance record S, carrying the owner's quoted and linked decision, rather than as separate governance records or separate governed task groups. S SHALL bind a content object — a tree or subtree identifier — covering the reviewed technical content, and SHALL additionally name the technical commit T; a commit hash alone SHALL NOT satisfy the binding. A reviewed path SHALL NOT contain S. Normative paths SHALL include implementation, invariant tests, assessment/design artifacts, schemas, checker, policy, catalog, invariant definitions, compatibility claims, workflow, and CI. Governance-record-only paths SHALL use a closed allowlist for the governance record, status record, merge-readiness record, and archive-readiness record. Any normative change after S SHALL invalidate S. S SHALL NOT be required to be signed, and no signature SHALL be verified. Governance-record-only commits SHALL NOT invalidate it.
 
 #### Scenario: Review and decision are recorded separately
@@ -176,8 +176,3 @@ Archive validation SHALL NOT assume that `openspec validate --all --strict` vali
 #### Scenario: Canonical capability is missing
 - **WHEN** archive does not materialize the approved canonical capability
 - **THEN** archive verification SHALL fail
-
-## RENAMED Requirements
-
-- FROM: `### Requirement: R15 — One signed governance record binds frozen technical content`
-- TO: `### Requirement: R15 — One governance record binds frozen technical content`

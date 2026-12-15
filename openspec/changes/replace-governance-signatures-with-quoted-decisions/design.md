@@ -2,11 +2,12 @@
 
 ## Context
 
-See `proposal.md` (Why). This change is proposed against `main` at `7bf9603`. By then workstream F's
-implementation had integrated in G5 (#1012, `2bd7609`), F's task 1.3 had been ticked (#1013), and P4's
-manifest-count prerequisite (#1014) had landed.
+See `proposal.md` (Why). This change is proposed against `main` at `e593498` (rebased from `7bf9603`). By then
+workstream F's implementation had integrated in G5 (#1012, `2bd7609`), F's task 1.3 had been ticked (#1013),
+P4's manifest-count prerequisite (#1014) had landed, and P4 (#1015, PostgreSQL collector server storage) had merged
+without touching any governance paths.
 
-### Inventory of signature checks on `main` at `7bf9603`
+### Inventory of signature checks on `main` at `e593498`
 
 There are two kinds of check. A **cryptographic** check runs `git verify-commit` against a public key. A **declared**
 check reads a `signed` field that the record writes about itself.
@@ -14,7 +15,7 @@ check reads a `signed` field that the record writes about itself.
 | # | Kind | Where | What it requires | Diagnostic(s) |
 |---|---|---|---|---|
 | C1 | cryptographic | `openspec/scripts/normative-precedence/authorization-discovery.mjs` `signedRecordProblems` → `verifySignedCommit` | The introducing commit of every `SIGNED_MARKDOWN_BOOTSTRAP` or `SCHEMA_JSON` authorization verifies under the principal's one `ACTIVE` key in `ssh_signing_keys`. This includes historical predecessors | `invalid-signature`, `historical-signature-invalid` |
-| C2 | cryptographic | same file, `bootstrapRegistryDiagnostics` | The registry's bootstrap authorization commit verifies under the owner's key | `authority-registry-bootstrap-signature-invalid` |
+| C2 | cryptographic | same file, `bootstrapRegistryDiagnostics` and `bootstrapRecordBinds` | The registry's bootstrap authorization commit verifies under the owner's key and binds the active key's fingerprint | `authority-registry-bootstrap-signature-invalid`, and the fingerprint check inside `authority-registry-bootstrap-binding-invalid` |
 | C3 | schema | `openspec/governance/schemas/governance-authority-registry.schema.json` | Every principal has `ssh_signing_keys`, and the bootstrap mechanism is `SIGNED_DIRECT_CHILD_APPLY_AUTHORIZATION` | schema diagnostics |
 | D1 | declared | `packages/security-audit-sdk-core/scripts/check-governance-history.mjs` `checkSignature` / `checkSignedRecord` | `signed` is a boolean. A signed record names `reviewer.name` and an ISO `reviewer.signedAt`. An unsigned record names no reviewer | `governance-record-shape`, `governance-reviewer-missing` |
 | D2 | declared | `openspec/scripts/design-pattern-governance/review-freshness.mjs` (lines 165, 420) | Freshness (R15) is enforced only for records with `signed === true` | none. An unsigned record is skipped, so freshness would **fail open** for every new record (D3) |
@@ -74,7 +75,9 @@ check reads a `signed` field that the record writes about itself.
 
 ## Decisions
 
-**D1. Shape of the owner-decision entry.** The closed object `owner_decision` holds:
+**D1. Shape of the owner-decision entry.** The closed owner-decision object (keyed as `owner_decision` on
+authorization records and the normative-precedence review binding, and as `ownerDecision` on
+`verification-lifecycle.json` `governanceRecords[]` entries to match that file's camelCase keys) holds:
 - `quote`: a non-empty string with no leading or trailing whitespace;
 - `kind`: `typed` or `selected`;
 - `link`: a comment URL of this repository;
@@ -118,10 +121,17 @@ A test proves that a normative commit after an unsigned, quoted record makes it 
 **D4. A pinned legacy baseline grandfathers existing records.**
 - `openspec/governance/design-pattern-policy.json` gains `owner_decision_rule.legacy_baseline_commit`. It is the
   `main` commit that the implementation PR is cut from, recorded in the implementation commit.
-- A governance record or authorization is legacy when its bytes at that commit are identical to its bytes now. For
-  a `governanceRecords[]` entry, that is the entry's canonical JSON. For an authorization record, that is its blob.
-- A legacy record is accepted without `owner_decision`, and its signed fields are not read. Every other record must
-  carry a valid `owner_decision`.
+- **Legacy identity is content-based and path-independent for authorizations:**
+  - For a `verification-lifecycle.json` `governanceRecords[]` entry, a record is legacy when its canonical JSON equals
+    an entry present in `verification-lifecycle.json` at `legacy_baseline_commit`.
+  - For an operation authorization record, legacy identity is **content-based and path-independent**: a record is legacy
+    when its Git blob OID exists in the set of authorization-record blobs under `openspec/changes/**/authorizations/`
+    at `legacy_baseline_commit`. Looking up by blob OID rather than path ensures that G6's archive relocation of
+    `correct-sequential-authorization-lifecycle` and `define-normative-precedence-lifecycle` under
+    `openspec/changes/archive/<date>-.../` preserves legacy status for byte-identical records (satisfying R15's
+    `"Archive relocation is byte-identical"` scenario).
+- A legacy record is accepted without an owner-decision entry (`ownerDecision` / `owner_decision`), and its signed
+  fields are not read. Every other record must carry a valid owner-decision entry.
 - *Why:* the seven current `governanceRecords[]` entries are all `signed: true`, and the authorization records under
   `openspec/changes/*/authorizations/` were committed signed. The normative-precedence requirements make historical
   bindings immutable. A pinned commit derives the legacy set from history, so no hand-written list can drift.
@@ -133,12 +143,17 @@ A test proves that a normative commit after an unsigned, quoted record makes it 
 - `verifySignedCommit` and the `ssh-keygen` fixtures go. `signedRecordProblems` becomes `ownerDecisionProblems`. It
   keeps the principal-and-role check (`authorization-authority-invalid`) and adds the D1 checks for non-legacy
   records.
-- The registry bootstrap keeps its parent and proposal checks and drops the signature check.
+- The registry bootstrap keeps its parent, proposal, and bootstrap-record binding checks
+  (`bootstrap.authorized_proposal_commit` and `"AUTHORIZATION_SCOPE=CB-001-REVISION-3-IMPLEMENTATION"`), drops
+  `verifySignedCommit`, and drops `activeKey(principal)` and the `key.fingerprint` needle from `bootstrapRecordBinds`.
+  That ensures `ssh_signing_keys` is never read even during bootstrap (matching `proposal.md`) and allows bootstrap
+  test fixtures without `ssh_signing_keys` to pass without generating keys.
 - In `governance-authority-registry.schema.json`, `ssh_signing_keys` becomes optional, and the bootstrap mechanism
   constant accepts the existing value unchanged. The registry file is not edited.
-- *Alternative:* keep `verifySignedCommit` and make it advisory. This was rejected because the owner selected
-  `"All signature checks (Recommended)"`. An advisory check would still need keys, and with them the setup that the
-  owner's typed words reject.
+- *Alternative:* keep `verifySignedCommit` and make it advisory. This was rejected because in Claude Code session
+  `fbc06a8f-dff5-40e6-b365-2567f93ccc26` (2026-11-29) the owner selected `"All signature checks (Recommended)"` and
+  typed `"this sign thing is so stupid because only me are coding"`. An advisory check would still need keys and
+  signing setup, which those typed words reject.
 
 **D6. Workstream F's unfolded deltas are amended in place at this change's fold.**
 - This change's own deltas can modify only canonical requirements. F's and the normative-precedence change's
@@ -158,9 +173,13 @@ A test proves that a normative commit after an unsigned, quoted record makes it 
   `acknowledged_in_signed_record`, `signed_record_commit`, `signed_record_content_object`,
   `SIGNED_MARKDOWN_BOOTSTRAP`, `SIGNED_DIRECT_CHILD_APPLY_AUTHORIZATION` and `authorization-self-enrolled-signer`.
 - The template's prose and the schema's `note` say that the record is not signed and carries `ownerDecision`.
-- Scenario names in the canonical specs that say "signed" or "signing" are kept. OpenSpec 1.9.0 refuses a MODIFIED
+- Scenario names in the canonical specs that say "signed" or "signing" are kept. The two canonical requirement titles
+  containing `"signed"` (`R15 — One signed governance record binds frozen technical content` and
+  `Review and authorization are one signed record bound to a content object`) are also kept unchanged alongside scenario
+  names, because OpenSpec 1.9.0's `RENAMED`+`MODIFIED` moves renamed requirements to the end of the spec (putting R15
+  after R26), while their modified bodies explicitly drop the signature requirement. OpenSpec 1.9.0 refuses a MODIFIED
   block that drops an existing scenario name, and the repository's folds keep every scenario name. Only the
-  scenario bodies change.
+  requirement and scenario bodies change.
 - *Alternative:* rename them, and migrate the archived records and the activation record. That would rewrite
   historical bytes, which the normative-precedence requirements forbid.
 

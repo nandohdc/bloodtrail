@@ -2,7 +2,7 @@
   "assessment_level": "full",
   "decision": "direct_implementation",
   "forces": [
-    "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\".",
+    "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
     "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
     "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
     "Removing a signature check must not make any gate accept a record it rejected for another reason; review freshness in particular must not fail open.",
@@ -56,9 +56,9 @@
     {
       "id": "approach-quote-and-link-with-legacy-baseline",
       "kind": "direct_implementation",
-      "summary": "Remove cryptographic verification and every signed-flag requirement; require a closed owner_decision entry (verbatim quote, typed or selected, comment link) that gates check for shape and link form; grandfather records byte-identical at a pinned legacy baseline; key freshness on the record; amend F's unfolded deltas at this change's fold.",
+      "summary": "Remove cryptographic verification and every signed-flag requirement; require a closed owner-decision entry (owner_decision on authorizations/review bindings, ownerDecision on governanceRecords[]; verbatim quote, typed or selected, comment link) that gates check for shape and link form; grandfather records byte-identical at a pinned legacy baseline; key freshness on the record; amend F's unfolded deltas at this change's fold.",
       "forces_addressed": [
-        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\".",
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
         "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
         "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
         "Removing a signature check must not make any gate accept a record it rejected for another reason; review freshness in particular must not fail open.",
@@ -72,7 +72,7 @@
       "kind": "alternative",
       "summary": "As the selected approach, but a gate fetches each linked comment through the GitHub API and fails unless the quote appears in it verbatim.",
       "forces_addressed": [
-        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\".",
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
         "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
         "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
         "Removing a signature check must not make any gate accept a record it rejected for another reason; review freshness in particular must not fail open.",
@@ -94,7 +94,7 @@
       "kind": "alternative",
       "summary": "Delete every signature check and every signed-flag requirement, and require nothing in their place.",
       "forces_addressed": [
-        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\".",
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
         "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
         "Gates must stay offline and deterministic; no check may depend on GitHub availability, tokens or rate limits."
       ]
@@ -115,7 +115,7 @@
     },
     "approach-advisory-signature-check": {
       "forces": [
-        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\"."
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29)."
       ],
       "reason": "The owner selected \"All signature checks (Recommended)\" and typed \"this sign thing is so stupid because only me are coding\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29); an advisory check still needs registered keys and signing setup, which the owner's typed words reject, and a warning nobody acts on is not evidence."
     },
@@ -153,13 +153,14 @@
         "2.1",
         "2.3",
         "2.5",
+        "2.7",
         "3.1",
         "3.3",
         "3.4",
         "3.6"
       ],
       "evidence_ids": [
-        "a missing entry, an empty or padded quote, an unknown kind, a selected entry without its question, and every off-repository or comment-less link fail closed with their diagnostics, and the well-formed typed and selected entries pass"
+        "a missing entry, an empty or padded quote, an unknown kind, a selected entry without its question, and every off-repository or comment-less link fail closed with their diagnostics, and the well-formed typed and selected entries pass; checkers exit 0 on a non-existent comment URL with no GitHub token and output wording makes no quote-match claim"
       ]
     },
     "implementation-legacy-records-byte-identical": {
@@ -170,7 +171,7 @@
         "4.1"
       ],
       "evidence_ids": [
-        "a signed record byte-identical at the legacy baseline passes without an owner decision, a one-byte edit or a new signed record fails owner-decision-missing, and the registry, activation record and archived assessments are unchanged"
+        "a signed record matching the legacy baseline under path-independent authorization blob-OID identity or canonical-JSON governanceRecords[] equality (including byte-identical archive relocation in G6) passes without an owner decision, a one-byte edit or a new signed record fails owner-decision-missing, and the registry, activation record and archived assessments are unchanged"
       ]
     },
     "implementation-freshness-keys-on-record": {
@@ -214,6 +215,6 @@
     "trust_boundary": "The trust boundary moves from the holder of a registered signing key to the author of a quoted, linked record plus the reviewer who matches it; the owner's merge of every PR remains the final control."
   },
   "ordering": {
-    "proposal_baseline_commit": "7bf9603a440f580f578d48d3dbc8d0b7a7fb9201"
+    "proposal_baseline_commit": "e5934986c4a6f8dd393e858a4b1424a2550a51ef"
   }
 }

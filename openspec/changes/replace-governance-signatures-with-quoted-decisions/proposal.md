@@ -32,7 +32,9 @@ are recorded.
 ## What Changes
 
 - **Owner decisions are quoted and linked.** Every new governance record or operation authorization carries a
-  closed `owner_decision` entry with:
+  closed owner-decision entry (`owner_decision` on operation authorizations and the normative-precedence review
+  binding; `ownerDecision` on `verification-lifecycle.json` `governanceRecords[]` entries to match that file's
+  camelCase keys) with:
   - the owner's words, verbatim;
   - whether the owner typed them or selected them as an option;
   - a link to a comment on an issue or pull request in this repository that records them.
@@ -45,7 +47,8 @@ are recorded.
   `authority-registry-bootstrap-signature-invalid` are retired, and their quote-and-link replacements fail closed.
 - **Declared signatures are no longer required.** The governance-history checker, the normative-precedence review
   binding, the contract-reuse exemption and the path-widening acknowledgement accept an unsigned record that
-  carries `owner_decision`. They stop requiring `signed: true` and a reviewer `signedAt` date.
+  carries an owner-decision entry (`ownerDecision` on `governanceRecords[]` entries; `owner_decision` on the
+  normative-precedence review binding). They stop requiring `signed: true` and a reviewer `signedAt` date.
 - **History stays byte-identical.** Records that already exist on `main` keep their signed fields and are not
   rewritten. They are accepted as legacy records without a quote, but only when their bytes match a pinned legacy
   baseline (design D4). The authority registry keeps its key entries, which are no longer read.

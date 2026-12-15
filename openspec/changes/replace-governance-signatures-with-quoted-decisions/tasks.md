@@ -6,8 +6,9 @@
   `software-design-pattern-governance` and `contract-reuse-assessment`. Verify that
   `npx -y @fission-ai/openspec@1.9.0 validate replace-governance-signatures-with-quoted-decisions --strict` passes.
   Passed on the proposal commit titled
-  `docs(openspec): propose replace-governance-signatures-with-quoted-decisions (#1004)` and re-validated after
-  pinning the baseline to `7bf9603` in `docs(openspec): pin S1 proposal baseline to 7bf9603 and tighten owner quotes (#1004)`.
+  `docs(openspec): propose replace-governance-signatures-with-quoted-decisions (#1004)`, re-validated after
+  pinning the baseline to `7bf9603`, and re-validated after rebasing onto `e593498` and addressing Round-1 review
+  findings in `docs(openspec): address S1 round-1 review findings and rebase to e593498 (#1004)`.
 - [x] 1.2 Author `assessment.source.json`, then generate `assessment.json` from it. The assessment is full and
   matches `governance_core_path`, `canonical_capability_requirement` and `security_sensitive_behavior`. Verify three
   things:
@@ -20,7 +21,8 @@
   On the proposal commit titled
   `docs(openspec): propose replace-governance-signatures-with-quoted-decisions (#1004)`, `--check` and the
   assessment phase passed, and the commit added nine files, all in this change's directory; both checks and `--strict`
-  also pass on the Antigravity follow-up commit (`docs(openspec): pin S1 proposal baseline to 7bf9603 and tighten owner quotes (#1004)`).
+  also pass on the Antigravity follow-up commit and after rebasing to `e593498` and addressing Round-1 review findings
+  (`docs(openspec): address S1 round-1 review findings and rebase to e593498 (#1004)`).
 - [ ] 1.3 The owner merges the proposal PR as a merge commit. Record the proposal commit and the merge commit here.
 
 ## 2. Tests at the governance-checker seam, red first
@@ -32,7 +34,7 @@ policy change. Run them against the unchanged checkers, and record here which on
 - [ ] 2.1 Owner-decision shape (D1). For an operation authorization and for a `governanceRecords[]` entry, each of
   these fails closed with its diagnostic, and a well-formed `typed` entry and a well-formed `selected` entry each
   pass:
-  - no `owner_decision`;
+  - no `owner_decision` (on operation authorizations and review bindings) or `ownerDecision` (on `governanceRecords[]` entries);
   - an empty quote, and a quote with leading or trailing whitespace;
   - a `kind` other than `typed` or `selected`;
   - a `selected` entry without `question`;
@@ -40,9 +42,11 @@ policy change. Run them against the unchanged checkers, and record here which on
 - [ ] 2.2 No signature (D5). An authorization whose introducing commit is unsigned, with a valid `owner_decision`,
   passes. A historical predecessor with no signature passes. A registry bootstrap commit with no signature passes
   its bootstrap checks. No test generates an SSH key.
-- [ ] 2.3 Legacy baseline (D4). A signed record byte-identical to its copy at the legacy baseline passes without
-  `owner_decision`. The same record with one byte changed fails `owner-decision-missing`. A new record with
-  `signed: true` and no `owner_decision` fails `owner-decision-missing`.
+- [ ] 2.3 Legacy baseline (D4). A signed record matching its copy at the legacy baseline passes without
+  `owner_decision` or `ownerDecision`. A legacy authorization record whose blob existed at the legacy baseline and is
+  relocated byte-identically under `openspec/changes/archive/<date>-.../` still passes without `owner_decision`. The
+  same record with one byte changed fails `owner-decision-missing`. A new record with `signed: true` and no
+  `owner_decision` or `ownerDecision` fails `owner-decision-missing`.
 - [ ] 2.4 Freshness (D3). A normative commit after an unsigned record that carries `ownerDecision` makes that record
   stale. A governance-record-only commit does not.
 - [ ] 2.5 Declared checks (D1, D3, D4, D5 of the inventory):
@@ -53,6 +57,13 @@ policy change. Run them against the unchanged checkers, and record here which on
   - the normative-precedence review binding is accepted with `owner_decision` and no `signed`.
 - [ ] 2.6 Mutation controls (D8). Retargeted `MUT-SEQ-019` and `MUT-SEQ-020` and every new mutant are killed by
   their declared controls, and the null controls are clean.
+- [ ] 2.7 Offline check and non-proof output wording (D2). Run the governance checkers against a passing
+  quoted-decision fixture whose syntactically valid link points to a non-existent issue comment
+  (e.g. `https://github.com/nandohdc/bloodtrail/issues/999999#issuecomment-999999999`) with no GitHub token in
+  the environment, and assert exit 0 (proving the checker does not fetch or depend on GitHub). Assert that the
+  passing output wording does not claim the quote was matched or verified against the linked comment (shape and
+  link-form validation only). Verifying absence of network client imports/calls in the checkers and matching
+  quotes verbatim against linked comments remain review obligations.
 
 ## 3. Implementation
 
@@ -62,8 +73,10 @@ policy change. Run them against the unchanged checkers, and record here which on
   archived-assessment bytes change.
 - [ ] 3.2 Add `owner_decision_rule.legacy_baseline_commit` to `design-pattern-policy.json`, set to the `main` commit
   that the implementation PR is cut from (D4).
-- [ ] 3.3 Authorization discovery (D5): remove `verifySignedCommit` and both signature paths, add the owner-decision
-  checks for non-legacy records, and keep the principal-and-role check.
+- [ ] 3.3 Authorization discovery (D5): remove `verifySignedCommit`, `activeKey`, and both signature paths, drop the
+  `key.fingerprint` needle from `bootstrapRecordBinds` (keeping its proposal-commit and scope binding checks so
+  `ssh_signing_keys` is never read), add the owner-decision checks for non-legacy records, and keep the
+  principal-and-role check.
 - [ ] 3.4 Declared checks (D3): the governance-history checker, review freshness, path widening, contract reuse and
   the normative-precedence review binding accept the quoted record and stop requiring `signed`.
 - [ ] 3.5 Mutation catalog (D8): retarget `MUT-SEQ-019`, `MUT-SEQ-020` and their controls, add the new mutants, and

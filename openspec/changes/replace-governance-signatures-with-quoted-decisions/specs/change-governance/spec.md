@@ -3,7 +3,9 @@
 ### Requirement: Owner decisions are quoted verbatim and linked to their record
 
 Every governance record and every operation authorization that rests on a project-owner decision SHALL carry that
-decision as a closed `owner_decision` entry instead of a signature. The entry SHALL hold:
+decision as a closed owner-decision entry instead of a signature: keyed as `ownerDecision` on
+`verification-lifecycle.json` `governanceRecords[]` entries (matching that file's camelCase keys), and as
+`owner_decision` on operation authorizations and the normative-precedence review binding. The entry SHALL hold:
 
 - `quote`: the owner's words, verbatim, as a non-empty string with no leading or trailing whitespace;
 - `kind`: `typed` when the owner wrote the words, or `selected` when the owner chose an option whose text is the
@@ -22,25 +24,27 @@ quote against the linked comment word for word SHALL remain a review obligation.
 authorization SHALL NOT attribute to the owner any decision beyond the quoted words.
 
 #### Scenario: Record carries a well-formed owner decision
-- **WHEN** a new governance record or operation authorization carries `owner_decision` with a verbatim quote, a
-  `typed` or `selected` kind, and a link to a comment on an issue or pull request in this repository
+- **WHEN** a new governance record or operation authorization carries an owner-decision entry (`ownerDecision` on
+  `governanceRecords[]` entries, or `owner_decision` on operation authorizations and review bindings) with a verbatim
+  quote, a `typed` or `selected` kind, and a link to a comment on an issue or pull request in this repository
 - **THEN** the owner-decision check passes and no signature is required
 
 #### Scenario: Owner decision is absent
-- **WHEN** a new governance record or operation authorization carries no `owner_decision`
+- **WHEN** a new governance record or operation authorization carries no owner-decision entry (`ownerDecision` or
+  `owner_decision`)
 - **THEN** governance verification fails closed with an owner-decision-missing diagnostic
 
 #### Scenario: Quote is empty or padded
-- **WHEN** `owner_decision.quote` is empty or begins or ends with whitespace
+- **WHEN** the owner-decision entry's `quote` is empty or begins or ends with whitespace
 - **THEN** governance verification fails closed with an owner-decision-quote-invalid diagnostic
 
 #### Scenario: Link leaves the repository's comments
-- **WHEN** `owner_decision.link` is not an issue or pull-request comment URL of this repository, including a
+- **WHEN** the owner-decision entry's `link` is not an issue or pull-request comment URL of this repository, including a
   commit, file, branch, external host, or comment-less issue URL
 - **THEN** governance verification fails closed with an owner-decision-link-invalid diagnostic
 
 #### Scenario: Selected decision omits its question
-- **WHEN** `owner_decision.kind` is `selected` and `question` is absent or empty
+- **WHEN** the owner-decision entry's `kind` is `selected` and `question` is absent or empty
 - **THEN** governance verification fails closed with an owner-decision-shape diagnostic
 
 #### Scenario: Passing check is offered as proof of the quote
@@ -50,22 +54,37 @@ authorization SHALL NOT attribute to the owner any decision beyond the quoted wo
 ### Requirement: Records that predate the quote rule stay byte-identical and valid
 
 Governance records and operation authorizations that exist on the protected mainline at the pinned legacy
-baseline commit SHALL NOT be rewritten to add a quote or to remove their signed fields. A record whose bytes are
-identical to its bytes at the legacy baseline SHALL be accepted without `owner_decision`, and its `signed`,
-`reviewer.signedAt`, principal and key fields SHALL be read as historical data only. Any record absent from the
-legacy baseline, or whose bytes differ from it, SHALL be judged under the quote-and-link requirement. A signature
-SHALL NOT be verified and SHALL NOT be required for any record.
+baseline commit SHALL NOT be rewritten to add a quote or to remove their signed fields. A record that matches the
+legacy baseline SHALL be accepted without an owner-decision entry (`ownerDecision` or `owner_decision`), and its
+`signed`, `reviewer.signedAt`, principal and key fields SHALL be read as historical data only. Legacy identity SHALL be
+defined by content:
+- for an operation authorization, path-independent blob equality against the set of authorization-record blobs present
+  at the legacy baseline (so byte-identical archive relocation under `openspec/changes/archive/` preserves legacy
+  status);
+- for a `verification-lifecycle.json` `governanceRecords[]` entry, exact canonical-JSON equality with an entry present
+  in `verification-lifecycle.json` at the legacy baseline.
+
+Any record absent from the legacy baseline, or whose bytes differ from it, SHALL be judged under the quote-and-link
+requirement. A signature SHALL NOT be verified and SHALL NOT be required for any record.
 
 #### Scenario: Legacy signed record is unchanged
-- **WHEN** a signed governance record or authorization is byte-identical to its copy at the legacy baseline
-- **THEN** it is accepted without `owner_decision` and no signature is verified
+- **WHEN** a signed governance record or authorization matches the legacy baseline under its content-identity rule
+- **THEN** it is accepted without an owner-decision entry (`ownerDecision` or `owner_decision`) and no signature is
+  verified
+
+#### Scenario: Legacy authorization record is relocated to archive
+- **WHEN** an authorization record whose blob existed at the legacy baseline is relocated byte-identically under
+  `openspec/changes/archive/`
+- **THEN** it remains accepted as a legacy record without `owner_decision` and no signature is verified
 
 #### Scenario: Legacy record is edited
 - **WHEN** a record present at the legacy baseline changes any byte
-- **THEN** it is judged as a new record and fails closed unless it carries a valid `owner_decision`
+- **THEN** it is judged as a new record and fails closed unless it carries a valid owner-decision entry (`ownerDecision`
+  or `owner_decision`)
 
 #### Scenario: New record claims to be signed
-- **WHEN** a record absent from the legacy baseline carries `signed: true` and no `owner_decision`
+- **WHEN** a record absent from the legacy baseline carries `signed: true` and no owner-decision entry
+  (`ownerDecision` or `owner_decision`)
 - **THEN** governance verification fails closed with an owner-decision-missing diagnostic
 
 ## MODIFIED Requirements
@@ -100,12 +119,12 @@ on the basis of a condition that no gate enforces.
 - **WHEN** a governance record claims a workspace is unpublished but no gate enforces that claim
 - **THEN** the claim is not accepted as a basis for lightweight governance until a gate enforces it
 
-### Requirement: Review and authorization are one governance record bound to a content object
+### Requirement: Review and authorization are one signed record bound to a content object
 
 Technical review and the project-owner decision SHALL be recorded as a single governance record
 rather than as separate governed task groups. The record SHALL identify the reviewer, the reviewed
 content, the review's assurance limitations, the authorizations granted, the authorizations
-withheld, and the owner's decision as a quoted and linked `owner_decision` entry. The record SHALL
+withheld, and the owner's decision as a quoted and linked `ownerDecision` entry. The record SHALL
 NOT be required to be signed, and no signature SHALL be verified.
 
 The record SHALL bind to a **content object** — a tree or subtree identifier — and MAY additionally
@@ -172,15 +191,10 @@ pull-request state, or merged state.
 
 #### Scenario: Unsigned record carries the owner's decision
 - **WHEN** a new governance record carries no signature, no `signed` field and no `signedAt` date,
-  but carries a valid `owner_decision`
+  but carries a valid `ownerDecision`
 - **THEN** the record satisfies this requirement
 
 #### Scenario: AI analysis is offered as review
 - **WHEN** AI-produced analysis, passing gates, or merged state is offered in place of a governance
   record carrying the owner's quoted and linked decision
 - **THEN** none of them satisfies the requirement and the governance record is still required
-
-## RENAMED Requirements
-
-- FROM: `### Requirement: Review and authorization are one signed record bound to a content object`
-- TO: `### Requirement: Review and authorization are one governance record bound to a content object`
