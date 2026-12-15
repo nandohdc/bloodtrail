@@ -175,7 +175,7 @@ function createNpRepo({ withKeys = false } = {}) {
   return { root, policy, base };
 }
 
-function buildAuthRecord(root, policy, base, proposal, extra = {}) {
+function buildAuthRecord({ root, policy, base, proposal, extra = {} }) {
   const changeId = policy.change_id;
   return {
     $schema: "../../../governance/schemas/change-authorization.schema.json",
@@ -401,7 +401,7 @@ describe("Task 2.1 / NC-OD-001 / NC-OD-002 owner-decision shape on authorization
       const changeRel = `openspec/changes/${policy.change_id}`;
       const proposal = commitProposal(root, changeRel);
       const authPath = `${changeRel}/authorizations/implement.json`;
-      writeJson(root, authPath, buildAuthRecord(root, policy, base, proposal, { ownerDecision: decision }));
+      writeJson(root, authPath, buildAuthRecord({ root, policy, base, proposal, extra: { ownerDecision: decision } }));
       commitAll(root, "unsigned auth");
       const res = discoverAuthorizations(resolve(root, changeRel), root, policy, { operation: "IMPLEMENT", baseCommit: base });
       assert.ok(res.current, "unsigned authorization with valid owner_decision must be accepted");
@@ -431,7 +431,7 @@ describe("Task 2.1 / NC-OD-001 / NC-OD-002 owner-decision shape on authorization
       const changeRel = `openspec/changes/${policy.change_id}`;
       const proposal = commitProposal(root, changeRel);
       const authPath = `${changeRel}/authorizations/implement.json`;
-      writeJson(root, authPath, buildAuthRecord(root, policy, base, proposal, { ownerDecision: decision }));
+      writeJson(root, authPath, buildAuthRecord({ root, policy, base, proposal, extra: { ownerDecision: decision } }));
       commitAll(root, `auth case: ${label}`);
       const res = discoverAuthorizations(resolve(root, changeRel), root, policy, { operation: "IMPLEMENT", baseCommit: base });
       assert.equal(res.current, null, `${label} must fail closed`);
@@ -470,15 +470,15 @@ describe("Task 2.2 no signature and unsigned registry bootstrap (D5)", () => {
     const proposal = commitProposal(root, changeRel);
     const predPath = `${changeRel}/authorizations/pred.json`;
     const succPath = `${changeRel}/authorizations/succ.json`;
-    writeJson(root, predPath, buildAuthRecord(root, policy, base, proposal, {
+    writeJson(root, predPath, buildAuthRecord({ root, policy, base, proposal, extra: {
       id: "auth-pred",
       scopePaths: ["openspec/governance/"],
       ownerDecision: typedDecision("Remove the requirement"),
-    }));
+    } }));
     const cA = commitAll(root, "unsigned predecessor");
     const predBytes = readFileSync(resolve(root, predPath));
     const predSha = createHash("sha256").update(predBytes).digest("hex");
-    writeJson(root, succPath, buildAuthRecord(root, policy, base, proposal, {
+    writeJson(root, succPath, buildAuthRecord({ root, policy, base, proposal, extra: {
       id: "auth-succ",
       scopePaths: ["openspec/scripts/"],
       boundaryParent: cA,
@@ -491,7 +491,7 @@ describe("Task 2.2 no signature and unsigned registry bootstrap (D5)", () => {
         change_id: policy.change_id,
         operation: "IMPLEMENT",
       },
-    }));
+    } }));
     commitAll(root, "unsigned successor");
     const res = discoverAuthorizations(resolve(root, changeRel), root, policy, { operation: "IMPLEMENT", baseCommit: base });
     assert.equal(res.current?.id, "auth-succ");
@@ -545,7 +545,7 @@ describe("Task 2.3 / NC-OD-003 legacy baseline and copy-to-new-path rejection (D
     const changeRel = `openspec/changes/${policy.change_id}`;
     const proposal = commitProposal(root, changeRel);
     const legacyPath = `${changeRel}/authorizations/legacy.json`;
-    const authObj = buildAuthRecord(root, policy, proposal.commit, proposal, { id: "auth-legacy" });
+    const authObj = buildAuthRecord({ root, policy, base: proposal.commit, proposal, extra: { id: "auth-legacy" } });
     writeJson(root, legacyPath, authObj);
     const baselineCommit = commitAll(root, "legacy baseline auth commit");
     const dpPolicy = readJson(root, DP_POLICY_PATH);
@@ -624,7 +624,7 @@ describe("Task 2.3 / NC-OD-003 legacy baseline and copy-to-new-path rejection (D
     const changeRel = `openspec/changes/${newPolicy.change_id}`;
     const proposal = commitProposal(newSignedRoot, changeRel);
     const newAuthPath = `${changeRel}/authorizations/new-signed-claim.json`;
-    const authPayload = buildAuthRecord(newSignedRoot, newPolicy, newBase, proposal, { id: "auth-new-signed" });
+    const authPayload = buildAuthRecord({ root: newSignedRoot, policy: newPolicy, base: newBase, proposal, extra: { id: "auth-new-signed" } });
     writeJson(newSignedRoot, newAuthPath, authPayload);
     commitAll(newSignedRoot, "new authorization absent from legacy baseline");
     const resNewAuth = discoverAuthorizations(resolve(newSignedRoot, changeRel), newSignedRoot, newPolicy, {
@@ -781,10 +781,10 @@ describe("Task 2.5 / NC-OD-005..008 declared checks (D1, D3, D4, D5)", () => {
       const changeRel = `openspec/changes/${policy.change_id}`;
       const proposal = commitProposal(root, changeRel);
       const authPath = `${changeRel}/authorizations/implement.json`;
-      writeJson(root, authPath, buildAuthRecord(root, policy, base, proposal, {
+      writeJson(root, authPath, buildAuthRecord({ root, policy, base, proposal, extra: {
         scopePaths: [`${changeRel}/**`],
         ownerDecision: typedDecision("Remove the requirement"),
-      }));
+      } }));
       commitAll(root, "unsigned apply auth");
       const edges = [
         ["PROPOSED", "VALIDATED"],
@@ -840,9 +840,9 @@ describe("Task 2.7 offline non-existent comment URL and non-proof wording (D2)",
     const changeRel = `openspec/changes/${policy.change_id}`;
     const proposal = commitProposal(root, changeRel);
     const authPath = `${changeRel}/authorizations/implement.json`;
-    writeJson(root, authPath, buildAuthRecord(root, policy, base, proposal, {
+    writeJson(root, authPath, buildAuthRecord({ root, policy, base, proposal, extra: {
       ownerDecision: typedDecision("offline-only quote", OFFLINE_NONEXISTENT_LINK),
-    }));
+    } }));
     commitAll(root, "offline auth commit");
 
     const cliRes = spawnSync(process.execPath, [
