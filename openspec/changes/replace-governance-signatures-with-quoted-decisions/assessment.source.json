@@ -1,0 +1,220 @@
+{
+  "assessment_level": "full",
+  "decision": "direct_implementation",
+  "forces": [
+    "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
+    "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
+    "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
+    "Removing a signature check must not make any gate accept a record it rejected for another reason; review freshness in particular must not fail open.",
+    "Gates must stay offline and deterministic; no check may depend on GitHub availability, tokens or rate limits.",
+    "Workstream F's co-owned paths must be named exactly, and F's unfolded signature language must not return through F's later fold.",
+    "Every replaced check must be proven at the governance-checker seam, red against the unchanged checkers, and by mutants that its controls kill."
+  ],
+  "applicability": {
+    "triggers_matched": [
+      "security_sensitive_behavior",
+      "governance_core_path",
+      "canonical_capability_requirement"
+    ],
+    "material_capability_modification": true,
+    "capabilities": [
+      "change-governance",
+      "contract-reuse-assessment",
+      "software-design-pattern-governance"
+    ]
+  },
+  "owned_paths": [
+    "openspec/changes/replace-governance-signatures-with-quoted-decisions/",
+    "openspec/specs/change-governance/spec.md",
+    "openspec/specs/contract-reuse-assessment/spec.md",
+    "openspec/specs/software-design-pattern-governance/spec.md",
+    "openspec/changes/correct-sequential-authorization-lifecycle/specs/change-governance/spec.md",
+    "openspec/changes/define-normative-precedence-lifecycle/specs/change-governance/spec.md",
+    "openspec/changes/define-normative-precedence-lifecycle/specs/software-design-pattern-governance/spec.md",
+    "openspec/governance/design-pattern-policy.json",
+    "openspec/governance/schemas/change-authorization.schema.json",
+    "openspec/governance/schemas/governance-authority-registry.schema.json",
+    "openspec/governance/schemas/signed-governance-record.schema.json",
+    "openspec/governance/templates/signed-governance-record-template.md",
+    "openspec/scripts/normative-precedence/authorization-discovery.mjs",
+    "openspec/scripts/normative-precedence/model.mjs",
+    "openspec/scripts/design-pattern-governance/review-freshness.mjs",
+    "openspec/scripts/design-pattern-governance/path-widening.mjs",
+    "openspec/scripts/contract-reuse/check.mjs",
+    "packages/security-audit-sdk-core/scripts/check-governance-history.mjs",
+    "packages/security-audit-sdk-core/tests/verification/governance-history-mutations.test.mjs",
+    "openspec/tests/design-pattern-governance/owner-decision-quote.test.mjs",
+    "openspec/tests/design-pattern-governance/normative-precedence-sequential-authorization-controls.mjs",
+    "openspec/tests/design-pattern-governance/normative-precedence-repository.test.mjs",
+    "openspec/tests/design-pattern-governance/review-freshness.test.mjs",
+    "openspec/tests/design-pattern-governance/mutation-assurance.test.mjs",
+    "openspec/tests/design-pattern-governance/fixtures/normative-precedence/revision-3-negative-controls.json",
+    "openspec/tests/design-pattern-governance/fixtures/normative-precedence/revision-3-mutants.json",
+    "openspec/tests/contract-reuse/checker.test.mjs"
+  ],
+  "candidate_approaches": [
+    {
+      "id": "approach-quote-and-link-with-legacy-baseline",
+      "kind": "direct_implementation",
+      "summary": "Remove cryptographic verification and every signed-flag requirement; require a closed owner-decision entry (owner_decision on authorizations/review bindings, ownerDecision on governanceRecords[]; verbatim quote, typed or selected, comment link) that gates check for shape and link form; grandfather records byte-identical at a pinned legacy baseline; key freshness on the record; amend F's unfolded deltas at this change's fold.",
+      "forces_addressed": [
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
+        "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
+        "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
+        "Removing a signature check must not make any gate accept a record it rejected for another reason; review freshness in particular must not fail open.",
+        "Gates must stay offline and deterministic; no check may depend on GitHub availability, tokens or rate limits.",
+        "Workstream F's co-owned paths must be named exactly, and F's unfolded signature language must not return through F's later fold.",
+        "Every replaced check must be proven at the governance-checker seam, red against the unchanged checkers, and by mutants that its controls kill."
+      ]
+    },
+    {
+      "id": "approach-gate-fetches-linked-comment",
+      "kind": "alternative",
+      "summary": "As the selected approach, but a gate fetches each linked comment through the GitHub API and fails unless the quote appears in it verbatim.",
+      "forces_addressed": [
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
+        "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
+        "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
+        "Removing a signature check must not make any gate accept a record it rejected for another reason; review freshness in particular must not fail open.",
+        "Every replaced check must be proven at the governance-checker seam, red against the unchanged checkers, and by mutants that its controls kill."
+      ]
+    },
+    {
+      "id": "approach-advisory-signature-check",
+      "kind": "alternative",
+      "summary": "Keep verifySignedCommit and the signed-flag reads but downgrade their failures to warnings, adding the owner-decision entry alongside.",
+      "forces_addressed": [
+        "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
+        "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
+        "Gates must stay offline and deterministic; no check may depend on GitHub availability, tokens or rate limits."
+      ]
+    },
+    {
+      "id": "approach-drop-signatures-without-replacement",
+      "kind": "alternative",
+      "summary": "Delete every signature check and every signed-flag requirement, and require nothing in their place.",
+      "forces_addressed": [
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29).",
+        "Existing signed records, the authority registry, the activation record and archived assessments must stay byte-identical and valid.",
+        "Gates must stay offline and deterministic; no check may depend on GitHub availability, tokens or rate limits."
+      ]
+    }
+  ],
+  "selected_approach_id": "approach-quote-and-link-with-legacy-baseline",
+  "rejected_alternative_ids": [
+    "approach-gate-fetches-linked-comment",
+    "approach-advisory-signature-check",
+    "approach-drop-signatures-without-replacement"
+  ],
+  "rejection_reasons": {
+    "approach-gate-fetches-linked-comment": {
+      "forces": [
+        "Gates must stay offline and deterministic; no check may depend on GitHub availability, tokens or rate limits."
+      ],
+      "reason": "A network fetch makes make and the governance suite depend on GitHub availability, a token and rate limits, so a gate would pass or fail for reasons unrelated to the record; the word-for-word match stays a review obligation instead."
+    },
+    "approach-advisory-signature-check": {
+      "forces": [
+        "No gate may verify or require a signature, cryptographic or declared, per the owner's selected option \"All signature checks (Recommended)\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29)."
+      ],
+      "reason": "The owner selected \"All signature checks (Recommended)\" and typed \"this sign thing is so stupid because only me are coding\" in Claude Code session fbc06a8f-dff5-40e6-b365-2567f93ccc26 (2026-11-29); an advisory check still needs registered keys and signing setup, which the owner's typed words reject, and a warning nobody acts on is not evidence."
+    },
+    "approach-drop-signatures-without-replacement": {
+      "forces": [
+        "Every new record that rests on an owner decision must carry the owner's verbatim words and a link to the comment that records them, and gates must fail closed when that evidence is absent or malformed.",
+        "Removing a signature check must not make any gate accept a record it rejected for another reason; review freshness in particular must not fail open."
+      ],
+      "reason": "With nothing in place of the signature, any record could claim the owner's authority and pass, and review freshness would silently stop applying to new records."
+    }
+  },
+  "selected_pattern_ids": [],
+  "implementation_invariant_ids": [
+    "implementation-no-signature-verified-or-required",
+    "implementation-owner-decision-fail-closed",
+    "implementation-legacy-records-byte-identical",
+    "implementation-freshness-keys-on-record",
+    "implementation-signature-mutation-assurance"
+  ],
+  "invariant_evidence": {
+    "implementation-no-signature-verified-or-required": {
+      "task_ids": [
+        "2.2",
+        "2.5",
+        "3.3",
+        "3.4",
+        "3.6"
+      ],
+      "evidence_ids": [
+        "unsigned authorizations, historical predecessors and the registry bootstrap pass with a valid owner decision, the declared checks accept an unsigned quoted record, and no test or checker invokes ssh-keygen or git verify-commit"
+      ]
+    },
+    "implementation-owner-decision-fail-closed": {
+      "task_ids": [
+        "2.1",
+        "2.3",
+        "2.5",
+        "2.7",
+        "3.1",
+        "3.3",
+        "3.4",
+        "3.6"
+      ],
+      "evidence_ids": [
+        "a missing entry, an empty or padded quote, an unknown kind, a selected entry without its question, and every off-repository or comment-less link fail closed with their diagnostics, and the well-formed typed and selected entries pass; checkers exit 0 on a non-existent comment URL with no GitHub token and output wording makes no quote-match claim"
+      ]
+    },
+    "implementation-legacy-records-byte-identical": {
+      "task_ids": [
+        "2.3",
+        "3.1",
+        "3.2",
+        "4.1"
+      ],
+      "evidence_ids": [
+        "a signed record matching the legacy baseline under path-independent authorization blob-OID identity or canonical-JSON governanceRecords[] equality (including byte-identical archive relocation in G6) passes without an owner decision, a one-byte edit or a new signed record fails owner-decision-missing, and the registry, activation record and archived assessments are unchanged"
+      ]
+    },
+    "implementation-freshness-keys-on-record": {
+      "task_ids": [
+        "2.4",
+        "3.4",
+        "3.6"
+      ],
+      "evidence_ids": [
+        "a normative commit after an unsigned quoted record makes it stale and a governance-record-only commit does not"
+      ]
+    },
+    "implementation-signature-mutation-assurance": {
+      "task_ids": [
+        "2.6",
+        "3.5",
+        "4.2",
+        "4.3"
+      ],
+      "evidence_ids": [
+        "retargeted MUT-SEQ-019 and MUT-SEQ-020 and every new mutant are killed by their declared controls, R3-T031 matches the recounted catalog, the campaign reports EXPECTED=APPLIED=KILLED=N, and every new test fails against the merge base's implementation"
+      ]
+    }
+  },
+  "security_sensitive": true,
+  "security_justification": {
+    "audit_integrity": "Governance records keep their content-object binding, reviewer, limitations and granted and withheld authorizations; only the signature is replaced, and freshness is kept for unsigned records so a stale record still fails.",
+    "authentication_or_authorization": "Owner authority is no longer proven by an SSH signature; it is evidenced by a quoted, linked owner decision whose shape gates check and whose words review checks. Branch protection, required checks and the owner's merge are unchanged.",
+    "authority_provenance": "Provenance weakens from cryptographic to quoted and linked: a gate proves the entry is present and the link is a comment of this repository, not that the words match it. The residual, including fabricated quotes like #422, is disclosed and left to review.",
+    "concurrency": "Checkers stay single-process and read-only over Git history; nothing concurrent is added. The overlap with workstream F's active paths is a planning concern handled by exact owned_paths.",
+    "confidentiality": "No secret is added; removing signing removes private-key handling from tests, which stop generating SSH keys. Links point to public comments of a public repository and carry no credentials.",
+    "cryptography": "Cryptographic commit-signature verification and its test key generation are removed. No new primitive is added; legacy byte identity uses Git object identity, which is already relied on everywhere else.",
+    "error_disclosure": "New diagnostics name the record path and the failing field only; they do not echo the quote or the link beyond the bounded field name.",
+    "external_security_integration": "No CI job, workflow, external service, network call or integration is added or changed; checkers never fetch the linked comment.",
+    "fail_posture": "An absent or malformed owner decision fails closed; a record not byte-identical to the legacy baseline is judged as new; freshness is enforced for unsigned records so removal does not fail open.",
+    "lifecycle": "Proposal, implementation, fold and archive stay separate PRs; this change folds before workstream F and amends F's unfolded deltas at its fold so F's later fold cannot restore signature requirements.",
+    "mutation_ownership": "Edits are confined to the named governance checkers, schemas, policy field, template, tests, mutation fixtures and specs; the paths co-owned with workstream F are listed exactly in owned_paths.",
+    "privacy_transformation": "No privacy transform or field policy is touched; the change concerns governance records only, and quotes are of the owner's public project decisions.",
+    "resource_retention": "Nothing new is retained; disposable test repositories are deleted after each run, and removing key generation reduces temporary files.",
+    "retry_or_redelivery": "No retry, redelivery or replay behaviour exists or changes in the governance checkers.",
+    "trust_boundary": "The trust boundary moves from the holder of a registered signing key to the author of a quoted, linked record plus the reviewer who matches it; the owner's merge of every PR remains the final control."
+  },
+  "ordering": {
+    "proposal_baseline_commit": "e5934986c4a6f8dd393e858a4b1424a2550a51ef"
+  }
+}
