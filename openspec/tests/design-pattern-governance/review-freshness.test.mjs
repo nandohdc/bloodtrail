@@ -64,8 +64,13 @@ function buildRecord(repository, technical, entries) {
     mergeCommits: [],
     authorizations: { granted: ["fixture-review"], withheld: ["fixture-withheld"] },
     assuranceLimitations: ["Fixture record; not assurance."],
-    signed: true,
-    reviewer: { name: "Fixture Reviewer", role: "Fixture owner", signedAt: "2099-01-01" },
+    reviewer: { name: "Fixture Reviewer", role: "Fixture owner" },
+    ownerDecision: {
+      quote: "All signature checks (Recommended)",
+      kind: "selected",
+      question: "Scope of the signature removal",
+      link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+    },
   };
 }
 
@@ -219,16 +224,16 @@ describe("R15 the current record set is closed and unambiguous", () => {
     assertDiagnostic(check(repository), "signed-record-removed");
   });
 
-  it("rejects replacing the signed record with an unsigned object", () => {
+  it("rejects clearing the change id from an existing governance record", () => {
     const repository = fixture();
     sign(repository);
     repository.mutateJson(RECORD_PATH, (manifest) => {
       const record = manifest.governanceRecords[0];
-      record.signed = false;
+      record.change = "other-change";
       delete record.reviewer;
       return manifest;
     });
-    repository.commit("docs: unsign the record");
+    repository.commit("docs: rebind record to another change");
     assertDiagnostic(check(repository), "signed-record-removed");
   });
 

@@ -28,6 +28,7 @@ import {
 } from "../design-pattern-governance/git.mjs";
 import { collectOpenSpecChanges, collectRangePaths } from "../design-pattern-governance/perimeter.mjs";
 import { matchesSelection } from "../design-pattern-governance/paths.mjs";
+import { governanceDecisionProblemCode } from "../design-pattern-governance/path-widening.mjs";
 import { loadCraSchema, validateCraRecord } from "./schema.mjs";
 
 const CRA_RECORD_NAME = "contract-reuse.json";
@@ -431,21 +432,25 @@ function hasRecordsArray(manifest) {
 }
 
 function hasRequiredExemptionFields(record, context) {
-  if (!isSignedOwnerRecord(record, context)) return false;
+  if (!isOwnerDecisionRecord(record, context)) return false;
   if (!grantsExemptionToken(record, context)) return false;
   if (!namesExactTechnicalCommit(record, context)) return false;
   return true;
 }
 
-function isSignedOwnerRecord(record, context) {
+function hasValidExemptionAuthority(record, context) {
+  return governanceDecisionProblemCode(context.repositoryRoot, record, GOVERNANCE_RECORD_PATH) === null;
+}
+
+function isOwnerDecisionRecord(record, context) {
   if (!isRecord(record)) {
-    return rejectExemption(context, "the selected governance evidence is not a signed record");
-  }
-  if (record.signed !== true) {
-    return rejectExemption(context, "the selected governance evidence is not a signed record");
+    return rejectExemption(context, "the selected governance evidence is not a governance record object");
   }
   if (record.reviewer?.name !== PROJECT_OWNER) {
-    return rejectExemption(context, "the selected governance evidence is not signed by the project owner");
+    return rejectExemption(context, "the selected governance evidence does not name the project owner as reviewer");
+  }
+  if (!hasValidExemptionAuthority(record, context)) {
+    return rejectExemption(context, "the selected governance evidence lacks a valid ownerDecision");
   }
   return true;
 }

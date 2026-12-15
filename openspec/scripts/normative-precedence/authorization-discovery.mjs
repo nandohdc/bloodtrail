@@ -1,15 +1,6 @@
 import { createHash } from "node:crypto";
-import { spawnSync } from "node:child_process";
-import {
-  existsSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  rmSync,
-  writeFileSync,
-} from "node:fs";
-import { tmpdir } from "node:os";
-import { basename, join, relative, resolve } from "node:path";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, relative, resolve } from "node:path";
 
 import {
   byCodePoint,
@@ -28,8 +19,138 @@ import {
   resolveEffectiveAuthority
 } from "./sequential-authorization.mjs";
 
-const SIGNED_RECORD_FORMATS = Object.freeze(["SIGNED_MARKDOWN_BOOTSTRAP", "SCHEMA_JSON"]);
 const LEGACY_RECORD_FORMATS = Object.freeze(["LEGACY_MARKDOWN", "SIGNED_MARKDOWN_BOOTSTRAP"]);
+const OWNER_DECISION_KEYS = Object.freeze(["quote", "kind", "link", "question", "session"]);
+const OWNER_DECISION_KINDS = Object.freeze(["typed", "selected"]);
+const OWNER_DECISION_LINK = /^https:\/\/github\.com\/nandohdc\/bloodtrail\/(issues|pull)\/[1-9][0-9]*#issuecomment-[1-9][0-9]*$/;
+const OBJECT_ID_HEX = /^[0-9a-f]{40}$/;
+const ARCHIVED_AUTH_PATH = /^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-([^/]+)\/(authorizations\/.+)$/;
+const DESIGN_PATTERN_POLICY_PATH = "openspec/governance/design-pattern-policy.json";
+
+function isPlainObject(value) {
+  if (value === null || typeof value !== "object") return false;
+  return !Array.isArray(value);
+}
+
+function isNonEmptyTrimmedString(value) {
+  if (typeof value !== "string") return false;
+  if (value.length === 0) return false;
+  return value.trim() === value;
+}
+
+function unknownOwnerDecisionKey(entry) {
+  return Object.keys(entry).find((key) => !OWNER_DECISION_KEYS.includes(key)) ?? null;
+}
+
+function validateQuoteField(entry, recordPath) {
+  if (isNonEmptyTrimmedString(entry.quote)) return [];
+  return [diagnostic("owner-decision-quote-invalid", recordPath, "owner decision quote must be a non-empty string with no leading or trailing whitespace")];
+}
+
+function validateKindAndQuestion(entry, recordPath) {
+  if (!OWNER_DECISION_KINDS.includes(entry.kind)) {
+    return [diagnostic("owner-decision-shape", recordPath, "owner decision kind must be typed or selected")];
+  }
+  if (entry.question !== undefined && !isNonEmptyTrimmedString(entry.question)) {
+    return [diagnostic("owner-decision-shape", recordPath, "owner decision question must be a non-empty trimmed string")];
+  }
+  if (entry.kind === "selected" && !isNonEmptyTrimmedString(entry.question)) {
+    return [diagnostic("owner-decision-shape", recordPath, "selected owner decision must carry question")];
+  }
+  return [];
+}
+
+function validateSessionAndLink(entry, recordPath) {
+  const problems = [];
+  if (entry.session !== undefined && !isNonEmptyTrimmedString(entry.session)) {
+    problems.push(diagnostic("owner-decision-shape", recordPath, "owner decision session must be a non-empty trimmed string"));
+  }
+  if (typeof entry.link !== "string" || !OWNER_DECISION_LINK.test(entry.link)) {
+    problems.push(diagnostic("owner-decision-link-invalid", recordPath, "owner decision link must target an issue or pull-request comment on nandohdc/bloodtrail"));
+  }
+  return problems;
+}
+
+/**
+ * Validates an `owner_decision` or `ownerDecision` entry's closed shape and link form offline.
+ * Never echoes quote or URL text in diagnostic messages.
+ */
+export function validateOwnerDecisionEntry(entry, recordPath) {
+  if (entry === undefined) {
+    return [diagnostic("owner-decision-missing", recordPath, "non-legacy record must carry an owner decision entry")];
+  }
+  if (!isPlainObject(entry)) {
+    return [diagnostic("owner-decision-shape", recordPath, "owner decision entry must be a closed object")];
+  }
+  const extraKey = unknownOwnerDecisionKey(entry);
+  if (extraKey !== null) {
+    return [diagnostic("owner-decision-shape", recordPath, `owner decision entry carries undeclared key ${extraKey}`)];
+  }
+  return [
+    ...validateQuoteField(entry, recordPath),
+    ...validateKindAndQuestion(entry, recordPath),
+    ...validateSessionAndLink(entry, recordPath),
+  ];
+}
+
+/** Deterministic canonical JSON stringification for legacy governance-record comparison. */
+export function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isPlainObject(value)) {
+    const entries = Object.keys(value).sort(byCodePoint).map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
+}
+
+/** Reads `owner_decision_rule.legacy_baseline_commit` from design-pattern-policy.json if present. */
+export function loadLegacyBaselineCommit(repoRoot, policyOverride = null) {
+  let baseline = policyOverride?.owner_decision_rule?.legacy_baseline_commit;
+  if (baseline === undefined) {
+    const path = resolve(repoRoot, DESIGN_PATTERN_POLICY_PATH);
+    if (existsSync(path)) {
+      try {
+        baseline = readJson(path)?.owner_decision_rule?.legacy_baseline_commit;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return typeof baseline === "string" && OBJECT_ID_HEX.test(baseline) ? baseline : null;
+}
+
+function legacyAuthBaselinePath(recordPath) {
+  const match = ARCHIVED_AUTH_PATH.exec(recordPath);
+  if (match) return `openspec/changes/${match[1]}/${match[2]}`;
+  return recordPath;
+}
+
+/** True iff an authorization record's blob matches the same path (or pre-archive path) at legacyBaseline. */
+export function isLegacyAuthorizationRecord(repoRoot, recordPath, currentBlob, legacyBaseline) {
+  if (!legacyBaseline || !currentBlob) return false;
+  if (gitObjectAt(repoRoot, legacyBaseline, recordPath) === currentBlob) return true;
+  const unarchived = legacyAuthBaselinePath(recordPath);
+  if (unarchived === recordPath) return false;
+  return gitObjectAt(repoRoot, legacyBaseline, unarchived) === currentBlob;
+}
+
+/** True iff a `governanceRecords[]` entry matches an entry in `recordPath` at legacyBaseline by canonical JSON. */
+export function isLegacyGovernanceRecord(repoRoot, record, recordPath, legacyBaseline) {
+  if (!legacyBaseline || !isPlainObject(record)) return false;
+  const baselineManifest = jsonAt(repoRoot, legacyBaseline, recordPath);
+  if (!Array.isArray(baselineManifest?.governanceRecords)) return false;
+  const target = canonicalJson(record);
+  return baselineManifest.governanceRecords.some((entry) => canonicalJson(entry) === target);
+}
+
+/** True iff the blob at `filePath` matches `filePath` at `legacyBaseline`. */
+export function isLegacyFileBlob(repoRoot, filePath, legacyBaseline) {
+  if (!legacyBaseline) return false;
+  const currentBlob = gitObject(repoRoot, filePath);
+  const baselineBlob = gitObjectAt(repoRoot, legacyBaseline, filePath);
+  if (!currentBlob || !baselineBlob) return false;
+  return currentBlob === baselineBlob;
+}
 
 function jsonAt(repoRoot, commit, path) {
   const value = gitStdout(repoRoot, ["show", `${commit}:${path}`]);
@@ -133,33 +254,6 @@ function loadSchemaRecords(changeDir, repoRoot, policy) {
   });
 }
 
-function activeKey(principal) {
-  const keys = principal?.ssh_signing_keys?.filter((entry) => entry.status === "ACTIVE") ?? [];
-  return keys.length === 1 ? keys[0] : null;
-}
-
-export function verifySignedCommit(repoRoot, commit, principal) {
-  const key = activeKey(principal);
-  if (!key) return { verified: false, fingerprint: null, reason: "principal must have exactly one active signing key" };
-  const directory = mkdtempSync(join(tmpdir(), "bloodtrail-signers-"));
-  const allowed = join(directory, "allowed_signers");
-  try {
-    writeFileSync(allowed, `${principal.id} ${key.public_key}\n`, { encoding: "utf8", mode: 0o600 });
-    const result = spawnSync("git", ["-c", `gpg.ssh.allowedSignersFile=${allowed}`, "verify-commit", commit], {
-      cwd: repoRoot,
-      encoding: "utf8",
-    });
-    const output = `${result.stdout ?? ""}\n${result.stderr ?? ""}`;
-    return {
-      verified: result.status === 0 && output.includes(key.fingerprint),
-      fingerprint: output.match(/SHA256:[A-Za-z0-9+/=]+/)?.[0] ?? null,
-      reason: result.status === 0 ? null : output.trim(),
-    };
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-}
-
 function bootstrapRegistryDiagnostics(repoRoot, registry, path) {
   const diagnostics = [];
   const bootstrap = registry.bootstrap ?? {};
@@ -170,23 +264,17 @@ function bootstrapRegistryDiagnostics(repoRoot, registry, path) {
   if (bootstrap.expected_parent !== bootstrap.authorized_proposal_commit) {
     diagnostics.push(diagnostic("authority-registry-bootstrap-proposal-mismatch", path, String(bootstrap.authorized_proposal_commit)));
   }
-  const signed = verifySignedCommit(repoRoot, bootstrap.authorization_commit, principal);
-  if (!signed.verified) {
-    diagnostics.push(diagnostic("authority-registry-bootstrap-signature-invalid", path, signed.reason ?? "owner signature did not verify"));
-  }
   if (!bootstrapRecordBinds(repoRoot, bootstrap, principal)) {
     diagnostics.push(diagnostic("authority-registry-bootstrap-binding-invalid", path,
-      "signed bootstrap record does not bind the registry principal, proposal, and scope"));
+      "bootstrap record does not bind the registry principal, proposal, and scope"));
   }
   return diagnostics;
 }
 
 function bootstrapRecordBinds(repoRoot, bootstrap, principal) {
   const record = gitStdout(repoRoot, ["show", `${bootstrap.authorization_commit}:${bootstrap.authorization_path}`]);
-  const key = activeKey(principal);
-  if (!record || !key) return false;
+  if (!record || !principal) return false;
   return [
-    key.fingerprint,
     bootstrap.authorized_proposal_commit,
     "AUTHORIZATION_SCOPE=CB-001-REVISION-3-IMPLEMENTATION",
   ].every((needle) => record.includes(needle));
@@ -366,18 +454,19 @@ export function evaluateAuthorizationSet(records, operation, policy, { changeId 
   return evaluateStandardAuthorization(records, operationRecords, { operation, policy, changeId, archived });
 }
 
-function signedRecordProblems(record, repoRoot, registry, { isHistoricalPredecessor = false } = {}) {
-  if (!SIGNED_RECORD_FORMATS.includes(record.record_format)) return [];
+function ownerDecisionProblems(record, repoRoot, registry, { isHistoricalPredecessor = false, legacyBaseline = null } = {}) {
+  if (record.record_format !== "SCHEMA_JSON") return [];
   const principal = registry.principals?.find((entry) => entry.id === record.principal_id);
   if (!principal || !principal.roles?.includes(record.authority_role)) {
     return [diagnostic("authorization-authority-invalid", record.path, record.id)];
   }
-  const signed = verifySignedCommit(repoRoot, record.introducing_commit, principal);
-  if (signed.verified) return [];
+  if (isLegacyAuthorizationRecord(repoRoot, record.path, record.object, legacyBaseline)) return [];
+  const problems = validateOwnerDecisionEntry(record.owner_decision, record.path);
+  if (problems.length === 0) return [];
   if (isHistoricalPredecessor) {
-    return [diagnostic("historical-signature-invalid", record.path, signed.reason ?? record.id)];
+    return problems;
   }
-  return [diagnostic("invalid-signature", record.path, signed.reason ?? record.id)];
+  return [...problems];
 }
 
 function proposalBindingProblems(record, repoRoot) {
@@ -402,7 +491,7 @@ function proposalBindingProblems(record, repoRoot) {
 function currentRecordDiagnostics(record, repoRoot, registry, options = {}) {
   return [
     ...(record.diagnostics ?? []),
-    ...signedRecordProblems(record, repoRoot, registry, options),
+    ...ownerDecisionProblems(record, repoRoot, registry, options),
     ...proposalBindingProblems(record, repoRoot),
   ];
 }
@@ -431,6 +520,7 @@ export function discoverAuthorizations(changeDir, repoRoot, policy, { operation,
   for (const record of indexed.records) diagnostics.push(...(record.diagnostics ?? []));
   const registry = loadTrustedAuthorityRegistry(repoRoot, policy, baseCommit);
   diagnostics.push(...registry.diagnostics);
+  const legacyBaseline = loadLegacyBaselineCommit(repoRoot);
   const predecessorIds = new Set(
     schemaRecords
       .filter((record) => record.operation === operation)
@@ -442,7 +532,10 @@ export function discoverAuthorizations(changeDir, repoRoot, policy, { operation,
       || (record.record_format === "SCHEMA_JSON" && record.operation === operation);
     if (!mustValidate) return record;
     const isHistoricalPredecessor = predecessorIds.has(record.id);
-    const recordDiagnostics = currentRecordDiagnostics(record, repoRoot, registry.value, { isHistoricalPredecessor });
+    const recordDiagnostics = currentRecordDiagnostics(record, repoRoot, registry.value, {
+      isHistoricalPredecessor,
+      legacyBaseline,
+    });
     diagnostics.push(...recordDiagnostics);
     return { ...record, diagnostics: recordDiagnostics };
   });

@@ -81,26 +81,25 @@ function runCli(root, stage, base) {
   ], { encoding: "utf8" });
 }
 
+const DEFAULT_OWNER_DECISION = Object.freeze({
+  quote: "All signature checks (Recommended)",
+  kind: "selected",
+  question: "Scope of the signature removal",
+  link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+  session: "fbc06a8f-dff5-40e6-b365-2567f93ccc26",
+});
+
 function makeRepository({ overlapClassification = null } = {}) {
   const root = mkdtempSync(resolve(tmpdir(), "bloodtrail-precedence-"));
   git(root, ["init", "-q", "-b", "main"]);
   git(root, ["config", "user.email", "fixture@example.invalid"]);
   git(root, ["config", "user.name", "Fixture"]);
-  const signingKey = resolve(root, ".git/fixture-signing-key");
-  const keygen = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", signingKey], { encoding: "utf8" });
-  assert.equal(keygen.status, 0, keygen.stderr);
-  git(root, ["config", "gpg.format", "ssh"]);
-  git(root, ["config", "user.signingkey", signingKey]);
-  git(root, ["config", "commit.gpgsign", "true"]);
+  git(root, ["config", "commit.gpgsign", "false"]);
   const policy = structuredClone(basePolicy);
   policy.debt_rules = [];
   policy.semantic_assertions = [];
   if (overlapClassification) policy.overlap_rules[0].classification = overlapClassification;
   const source = structuredClone(contractSource);
-  const publicKey = readFileSync(`${signingKey}.pub`, "utf8").trim();
-  const fingerprintResult = spawnSync("ssh-keygen", ["-lf", `${signingKey}.pub`, "-E", "sha256"], { encoding: "utf8" });
-  assert.equal(fingerprintResult.status, 0, fingerprintResult.stderr);
-  const fingerprint = fingerprintResult.stdout.trim().split(/\s+/)[1];
   const registry = {
     $schema: "./schemas/governance-authority-registry.schema.json",
     schema: "bloodtrail.governance-authority-registry.v1",
@@ -115,8 +114,7 @@ function makeRepository({ overlapClassification = null } = {}) {
     principals: [{
       id: "fixture-owner",
       display_name: "Fixture Owner",
-      roles: ["PROJECT_OWNER"],
-      ssh_signing_keys: [{ fingerprint, public_key: publicKey, status: "ACTIVE" }]
+      roles: ["PROJECT_OWNER"]
     }]
   };
   write(root, policy.contract.source_path, json(source));
@@ -142,7 +140,7 @@ function makeRepository({ overlapClassification = null } = {}) {
     created_for: { change_id: policy.change_id, lifecycle_state: "PROPOSED", fold_executed: false }
   };
   write(root, `${policy.repository_evidence.pin_sets_root}/fixture-current.json`, json(pin));
-  return { root, policy, source, signingKey, base: commitAll(root, "fixture baseline") };
+  return { root, policy, source, base: commitAll(root, "fixture baseline") };
 }
 
 function withRepository(callback, options = {}) {
@@ -188,7 +186,8 @@ function authorizationRecord({ policy, changeId, proposal, base, baseTree, opera
     authorized_capabilities: capabilities,
     authorized_delta_objects: deltaObjects,
     authorized_semantic_dimensions: dimensions,
-    authorized_source_pointers: pointers
+    authorized_source_pointers: pointers,
+    owner_decision: DEFAULT_OWNER_DECISION
   };
 }
 
@@ -333,10 +332,10 @@ function prepareReviewedRepository(fixture, { grants = null, technicalFiles = {}
     authorization_granted: grants ?? [policy.governance_authorities.merge_grant, policy.governance_authorities.activation_grant],
     authorization_withheld: ["release"],
     decision_timestamp: "2026-09-15T00:00:00Z",
-    signed: true
+    owner_decision: DEFAULT_OWNER_DECISION
   };
   write(root, policy.repository_evidence.review_record_path, json(record));
-  const reviewCommit = commitAll(root, "signed exact review");
+  const reviewCommit = commitAll(root, "unsigned exact review");
   return { technicalCommit, tree, governedPathObjects, record, reviewCommit };
 }
 
@@ -605,7 +604,7 @@ test("REPO-015 merge-stage CLI inspection loads and validates exact repository r
   prepareReviewedRepository(fixture);
   const result = inspectRepository(fixture.root, fixture.policy, { stage: "merge", baseCommit: fixture.base });
   assert.deepEqual(result.diagnostics, []);
-  assert.equal(result.review?.binding.signed, true);
+  assert.equal(result.review?.binding.owner_decision?.quote, DEFAULT_OWNER_DECISION.quote);
   const cli = runCli(fixture.root, "merge", fixture.base);
   assert.equal(cli.status, 0, cli.stderr || cli.stdout);
 }));
@@ -805,7 +804,7 @@ test("REPO-028 a review cannot choose its own base without an authorized candida
     authorization_granted: [policy.governance_authorities.merge_grant],
     authorization_withheld: ["activation"],
     decision_timestamp: "2026-09-15T00:00:00Z",
-    signed: true
+    owner_decision: DEFAULT_OWNER_DECISION
   }));
   commitAll(root, "self-based review");
   const result = inspectRepository(root, policy, { stage: "merge", baseCommit: base });

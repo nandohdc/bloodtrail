@@ -16,7 +16,13 @@ import {
 } from "./shared.mjs";
 import { transitionAllowed, validatePolicy } from "./policy-validation.mjs";
 import { validateActivation, validateCompatibilityTransition, validateReviewBinding } from "./binding-validation.mjs";
-import { authorizationCoversDelta, discoverAuthorizations } from "./authorization-discovery.mjs";
+import {
+  authorizationCoversDelta,
+  discoverAuthorizations,
+  isLegacyFileBlob,
+  loadLegacyBaselineCommit,
+  validateOwnerDecisionEntry,
+} from "./authorization-discovery.mjs";
 import { authorizedPathMatches, classifyCommitOperation, evaluateCommitIntervals } from "./sequential-authorization.mjs";
 import { inspectFold } from "./fold-validation.mjs";
 import { selectCurrentPinSet } from "./pin-sets.mjs";
@@ -680,9 +686,13 @@ function reviewFreshnessDiagnostics(context) {
   return diagnostics;
 }
 
-function reviewIdentityDiagnostics(policy, path, binding) {
-  if (binding.change_id === policy.change_id && binding.signed === true) return [];
-  return [diagnostic("review-binding-authority-invalid", path, "review must be a signed decision for this exact change")];
+function reviewIdentityDiagnostics(repoRoot, policy, path, binding) {
+  if (binding.change_id !== policy.change_id) {
+    return [diagnostic("review-binding-authority-invalid", path, "review must decide this exact change")];
+  }
+  const legacyBaseline = loadLegacyBaselineCommit(repoRoot);
+  if (isLegacyFileBlob(repoRoot, path, legacyBaseline)) return [];
+  return validateOwnerDecisionEntry(binding.owner_decision, path);
 }
 
 function requiredReviewGrant(policy, stage) {
@@ -704,7 +714,7 @@ function reviewReachabilityDiagnostics(repoRoot, path, technicalCommit) {
 
 function reviewAuthorityDiagnostics({ repoRoot, policy, stage, path, binding, technicalCommit }) {
   return [
-    ...reviewIdentityDiagnostics(policy, path, binding),
+    ...reviewIdentityDiagnostics(repoRoot, policy, path, binding),
     ...reviewGrantDiagnostics(policy, stage, path, binding),
     ...reviewReachabilityDiagnostics(repoRoot, path, technicalCommit)
   ];

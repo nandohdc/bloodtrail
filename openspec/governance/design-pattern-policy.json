@@ -332,5 +332,8 @@
   "history": {
     "complete_history_required": true,
     "shallow_clone_diagnostic": "activation-history-unavailable"
+  },
+  "owner_decision_rule": {
+    "legacy_baseline_commit": "f54a05cf17653a2dfd3d21a53709d7915243dae4"
   }
 }

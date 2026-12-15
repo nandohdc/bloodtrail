@@ -52,13 +52,21 @@
     {"id":"NC-SEQ-021","test_pattern":"NC-SEQ-021","expected_code":"successor-scope-violation"},
     {"id":"NC-SEQ-022","test_pattern":"NC-SEQ-022","expected_code":"non-dedicated-introducing-commit"},
     {"id":"NC-SEQ-024","test_pattern":"NC-SEQ-024","expected_code":"historical-record-tampered"},
-    {"id":"NC-SEQ-025","test_pattern":"NC-SEQ-025","expected_code":"historical-signature-invalid"},
-    {"id":"NC-SEQ-C2-001","test_pattern":"SEQ-T004","expected_code":"invalid-signature"},
+    {"id":"NC-SEQ-025","test_pattern":"NC-SEQ-025","expected_code":"owner-decision-missing"},
+    {"id":"NC-SEQ-C2-001","test_pattern":"SEQ-T004","expected_code":"owner-decision-missing"},
     {"id":"NC-SEQ-C1-001","test_pattern":"SEQ-T014","expected_code":"apply-scope-exceeded"},
     {"id":"NC-SEQ-C1-002","test_pattern":"SEQ-T011","expected_code":"retroactive-scope-violation"},
     {"id":"NC-SEQ-REV-001","test_pattern":"NC-SEQ-024","expected_code":"authorization-lineage-revoked"},
     {"id":"NC-SEQ-NAR-001","test_pattern":"SEQ-T008","expected_code":"authorization-inactive"},
     {"id":"NC-SEQ-NAR-002","test_pattern":"SEQ-T011","expected_code":"apply-scope-exceeded"},
-    {"id":"NC-SEQ-ROLE-001","test_pattern":"NC-SEQ-025","expected_code":"authorization-authority-invalid"}
+    {"id":"NC-SEQ-ROLE-001","test_pattern":"NC-SEQ-025","expected_code":"authorization-authority-invalid"},
+    {"id":"NC-OD-001","test_pattern":"NC-OD-001","expected_code":"owner-decision-link-invalid"},
+    {"id":"NC-OD-002","test_pattern":"NC-OD-002","expected_code":"owner-decision-shape"},
+    {"id":"NC-OD-003","test_pattern":"NC-OD-003","expected_code":"owner-decision-missing"},
+    {"id":"NC-OD-004","test_pattern":"NC-OD-004","expected_code":"signed-review-stale"},
+    {"id":"NC-OD-005","test_pattern":"NC-OD-005","expected_code":"owner-decision-missing"},
+    {"id":"NC-OD-006","test_pattern":"NC-OD-006","expected_code":"path-class-widening-acknowledgement-invalid"},
+    {"id":"NC-OD-007","test_pattern":"NC-OD-007","expected_code":"cra-exemption-unauthorized"},
+    {"id":"NC-OD-008","test_pattern":"NC-OD-008","expected_code":"owner-decision-missing"}
   ]
 }

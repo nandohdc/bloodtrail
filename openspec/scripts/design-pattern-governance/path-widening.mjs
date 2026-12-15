@@ -14,6 +14,9 @@
  * has it. Nothing here consults commit messages, task checkboxes, or PR state.
  */
 
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+
 import { blobAt, objectAtPath, trackedPaths } from "./git.mjs";
 import { classifyPath } from "./perimeter.mjs";
 import { longestMatch } from "./paths.mjs";
@@ -22,6 +25,10 @@ import { byCodePoint } from "./diagnostics.mjs";
 const BENIGN_CLASS = "documentation_only";
 const ACK_FIELD = "pathClassWideningAcknowledgement";
 const ACK_KEYS = Object.freeze(["acknowledged", "baselineCommit", "reason", "paths"]);
+const OWNER_DECISION_KEYS = Object.freeze(["quote", "kind", "link", "question", "session"]);
+const OWNER_DECISION_KINDS = Object.freeze(["typed", "selected"]);
+const OWNER_DECISION_LINK = /^https:\/\/github\.com\/nandohdc\/bloodtrail\/(issues|pull)\/[1-9][0-9]*#issuecomment-[1-9][0-9]*$/;
+const DP_POLICY_PATH = "openspec/governance/design-pattern-policy.json";
 const OBJECT_ID = /^[0-9a-f]{40}$/;
 const MIN_REASON_LENGTH = 20;
 const PATTERN_KEY = /^pattern:/;
@@ -151,7 +158,7 @@ function resolveAcknowledgement(policy, cwd, sink) {
     return null;
   }
 
-  const shapeProblem = acknowledgementShapeProblem(carriers[0]);
+  const shapeProblem = acknowledgementShapeProblem(carriers[0], { cwd, policy, recordPath });
   if (shapeProblem !== null) {
     sink.fail("path-class-widening-acknowledgement-invalid", recordPath, shapeProblem);
     return null;
@@ -181,7 +188,7 @@ function readRecordSource(recordPath, cwd, sink) {
 const SHAPE_CHECKS = Object.freeze([
   fieldIsObjectProblem,
   unknownKeyProblem,
-  signedCarrierProblem,
+  ownerDecisionCarrierProblem,
   acknowledgedProblem,
   baselineCommitProblem,
   reasonProblem,
@@ -189,10 +196,10 @@ const SHAPE_CHECKS = Object.freeze([
 ]);
 
 /** A human-readable shape violation, or null when the field is exactly right. */
-function acknowledgementShapeProblem(record) {
+function acknowledgementShapeProblem(record, context) {
   const field = record[ACK_FIELD];
   for (const check of SHAPE_CHECKS) {
-    const problem = check(field, record);
+    const problem = check(field, record, context);
     if (problem !== null) return problem;
   }
   return null;
@@ -207,8 +214,73 @@ function unknownKeyProblem(field) {
   return unknown === undefined ? null : `${ACK_FIELD} carries undeclared field ${unknown}`;
 }
 
-function signedCarrierProblem(_field, record) {
-  return record.signed === true ? null : `${ACK_FIELD} must sit on the signed governance record`;
+function ownerDecisionCarrierProblem(_field, record, context) {
+  const problemCode = governanceDecisionProblemCode(context.cwd, record, context.recordPath, context.policy);
+  if (problemCode === null) return null;
+  return `${ACK_FIELD} must sit on a governance record carrying a valid ownerDecision (${problemCode})`;
+}
+
+/** Returns null when an ownerDecision entry is valid, or the bounded diagnostic code on failure. */
+export function ownerDecisionProblemCode(entry) {
+  if (entry === undefined) return "owner-decision-missing";
+  if (!isRecord(entry)) return "owner-decision-shape";
+  if (Object.keys(entry).some((key) => !OWNER_DECISION_KEYS.includes(key))) return "owner-decision-shape";
+  if (!isTrimmedText(entry.quote)) return "owner-decision-quote-invalid";
+  if (!OWNER_DECISION_KINDS.includes(entry.kind)) return "owner-decision-shape";
+  if (entry.question !== undefined && !isTrimmedText(entry.question)) return "owner-decision-shape";
+  if (entry.kind === "selected" && !isTrimmedText(entry.question)) return "owner-decision-shape";
+  if (entry.session !== undefined && !isTrimmedText(entry.session)) return "owner-decision-shape";
+  if (typeof entry.link !== "string" || !OWNER_DECISION_LINK.test(entry.link)) return "owner-decision-link-invalid";
+  return null;
+}
+
+/** Returns null when a governanceRecords[] entry is either legacy at baseline or has a valid ownerDecision. */
+export function governanceDecisionProblemCode(cwd, record, recordPath, policyOverride = null) {
+  const legacyBaseline = readLegacyBaseline(cwd, policyOverride);
+  if (matchesLegacyRecord(cwd, record, recordPath, legacyBaseline)) return null;
+  return ownerDecisionProblemCode(record?.ownerDecision);
+}
+
+function isTrimmedText(value) {
+  return typeof value === "string" && value.length > 0 && value.trim() === value;
+}
+
+function readLegacyBaseline(cwd, policyOverride) {
+  let baseline = policyOverride?.owner_decision_rule?.legacy_baseline_commit;
+  if (baseline === undefined) {
+    const policyFile = resolve(cwd, DP_POLICY_PATH);
+    if (existsSync(policyFile)) {
+      try {
+        baseline = JSON.parse(readFileSync(policyFile, "utf8"))?.owner_decision_rule?.legacy_baseline_commit;
+      } catch {
+        return null;
+      }
+    }
+  }
+  return typeof baseline === "string" && OBJECT_ID.test(baseline) ? baseline : null;
+}
+
+function matchesLegacyRecord(cwd, record, recordPath, legacyBaseline) {
+  if (!legacyBaseline || !isRecord(record)) return false;
+  const raw = blobAt(legacyBaseline, recordPath, cwd);
+  if (raw === null) return false;
+  try {
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed?.governanceRecords)) return false;
+    const target = canonicalValueJson(record);
+    return parsed.governanceRecords.some((entry) => canonicalValueJson(entry) === target);
+  } catch {
+    return false;
+  }
+}
+
+function canonicalValueJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalValueJson).join(",")}]`;
+  if (isRecord(value)) {
+    const entries = Object.keys(value).sort(byCodePoint).map((k) => `${JSON.stringify(k)}:${canonicalValueJson(value[k])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 function acknowledgedProblem(field) {

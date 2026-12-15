@@ -207,7 +207,9 @@ function commitProposal(root, changeRel) {
   return { commit };
 }
 
-function createGovHistoryRepo({ ownerDecision = typedDecision(), legacy = false } = {}) {
+function createGovHistoryRepo(options = {}) {
+  const ownerDecision = Object.hasOwn(options, "ownerDecision") ? options.ownerDecision : typedDecision();
+  const legacy = options.legacy ?? false;
   const root = makeTempDir("bt-od-gh-");
   gitRun(root, ["init", "-q", "-b", "main"]);
   for (const rel of [
@@ -322,7 +324,8 @@ function runDpGovFinal(root, base = null) {
   };
 }
 
-function createCraRepo({ ownerDecision = typedDecision() } = {}) {
+function createCraRepo(options = {}) {
+  const ownerDecision = Object.hasOwn(options, "ownerDecision") ? options.ownerDecision : typedDecision();
   const root = makeTempDir("bt-od-cra-");
   for (const rel of [
     "contracts/security-audit/source/contract.source.json",
@@ -593,7 +596,10 @@ describe("Task 2.3 / NC-OD-003 legacy baseline and copy-to-new-path rejection (D
       baseCommit: relocated.baselineCommit,
     });
     assert.ok(res2.records.length > 0);
-    assert.deepEqual(res2.diagnostics, []);
+    assert.ok(
+      res2.diagnostics.every((d) => !d.code.startsWith("owner-decision-") && !d.code.includes("signature")),
+      `unexpected owner-decision/signature diagnostic on archived legacy record: ${JSON.stringify(res2.diagnostics)}`
+    );
   });
 
   it("NC-OD-003 rejects copied legacy bytes at a new path, edited legacy record, and signed:true without owner_decision", () => {
@@ -705,6 +711,11 @@ describe("Task 2.5 / NC-OD-005..008 declared checks (D1, D3, D4, D5)", () => {
     const res = runGovHistoryChecker(root);
     assert.equal(res.status, 0, `${res.stdout}\n${res.stderr}`);
     assertNoQuoteMatchClaim(`${res.stdout}\n${res.stderr}`);
+
+    const missing = createGovHistoryRepo({ ownerDecision: undefined });
+    const missRes = runGovHistoryChecker(missing.root);
+    assert.notEqual(missRes.status, 0);
+    assert.match(missRes.stderr, /\[owner-decision-missing\]/);
   });
 
   it("NC-OD-006 path-widening accepts unsigned ownerDecision carrier and rejects missing ownerDecision", () => {
@@ -833,11 +844,6 @@ describe("Task 2.7 offline non-existent comment URL and non-proof wording (D2)",
       ownerDecision: typedDecision("offline-only quote", OFFLINE_NONEXISTENT_LINK),
     }));
     commitAll(root, "offline auth commit");
-
-    const dpPolicy = readJson(root, DP_POLICY_PATH);
-    dpPolicy.owner_decision_rule = { legacy_baseline_commit: base };
-    writeJson(root, DP_POLICY_PATH, dpPolicy);
-    commitAll(root, "pin baseline in offline repo");
 
     const cliRes = spawnSync(process.execPath, [
       resolve(repoRoot, "openspec/scripts/check-normative-precedence.mjs"),

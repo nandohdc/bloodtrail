@@ -428,16 +428,24 @@ describe("R14 path-class widening is rejected without an exactly-bound acknowled
     return { acknowledged: true, baselineCommit: baseline, reason: REASON, paths };
   }
 
+  const SAMPLE_OWNER_DECISION = {
+    quote: "All signature checks (Recommended)",
+    kind: "selected",
+    question: "Scope of the signature removal",
+    link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+  };
+
   function signRecord(repository, baseline, technical, build) {
     repository.writeJson(RECORD, {
       governanceRecords: [{
         change: CHANGE,
-        signed: true,
         reviewedCommit: technical,
+        reviewer: { name: "Fernando Homem da Costa (nandohdc)" },
+        ownerDecision: SAMPLE_OWNER_DECISION,
         pathClassWideningAcknowledgement: build(baseline, technical),
       }],
     });
-    repository.commit("docs: the signed governance record");
+    repository.commit("docs: the governance record");
   }
 
   it("rejects an unacknowledged path reclassification into documentation_only", () => {
@@ -524,11 +532,11 @@ describe("R14 path-class widening is rejected without an exactly-bound acknowled
     const { repository, baseline, technical } = widenedRepository(moveTemplateToDocumentationOnly);
     repository.writeJson(RECORD, {
       governanceRecords: [
-        { change: CHANGE, signed: true, reviewedCommit: technical, pathClassWideningAcknowledgement: acknowledgement(baseline, technical, [".github/PULL_REQUEST_TEMPLATE.md"]) },
-        { change: "right-size-change-governance", signed: true, reviewedCommit: technical, pathClassWideningAcknowledgement: acknowledgement(baseline, technical, [".github/PULL_REQUEST_TEMPLATE.md"]) },
+        { change: CHANGE, reviewedCommit: technical, ownerDecision: SAMPLE_OWNER_DECISION, pathClassWideningAcknowledgement: acknowledgement(baseline, technical, [".github/PULL_REQUEST_TEMPLATE.md"]) },
+        { change: "right-size-change-governance", reviewedCommit: technical, ownerDecision: SAMPLE_OWNER_DECISION, pathClassWideningAcknowledgement: acknowledgement(baseline, technical, [".github/PULL_REQUEST_TEMPLATE.md"]) },
       ],
     });
-    repository.commit("docs: two signed governance records");
+    repository.commit("docs: two governance records");
     assertDiagnostic(runChecker(repository, { phase: "final", base: baseline }),
       "path-class-widening-acknowledgement-ambiguous");
   });

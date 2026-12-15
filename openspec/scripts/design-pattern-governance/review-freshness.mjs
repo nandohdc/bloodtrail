@@ -162,16 +162,16 @@ function collectGrandfatheredIds(policy) {
 }
 
 function reportDanglingRecord(record, known, context) {
-  if (!isRecordObject(record) || record.signed !== true) return;
+  if (!isRecordObject(record)) return;
   const changeId = record.change;
   if (typeof changeId !== "string" || changeId.length === 0) {
     context.sink.fail("signed-record-ambiguous", context.recordPath,
-      "a signed governance record carries no valid change id");
+      "a governance record carries no valid change id");
     return;
   }
   if (isKnownChange(changeId, known)) return;
   context.sink.fail("signed-record-ambiguous", context.recordPath,
-    `the signed record binds ${changeId}, which is neither an active change, nor a grandfathered change, nor present under openspec/changes/archive/; a signed binding whose change disappeared must not stay silent`);
+    `the governance record binds ${changeId}, which is neither an active change, nor a grandfathered change, nor present under openspec/changes/archive/; a binding whose change disappeared must not stay silent`);
 }
 
 function isKnownChange(changeId, known) {
@@ -417,7 +417,8 @@ function parseHistoricalManifest(commit, recordPath, cwd, sink) {
 }
 
 function isSignedRecordFor(record, changeId) {
-  return isRecordObject(record) && record.change === changeId && record.signed === true;
+  if (!isRecordObject(record)) return false;
+  return record.change === changeId;
 }
 
 function isRecordObject(value) {

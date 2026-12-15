@@ -265,51 +265,73 @@ describe("CRA mechanism resolution follows structural acceptance", () => {
 });
 
 describe("CRA owner-bound exemptions", () => {
-  it("rejects a structurally valid exemption before its signed direct-child evidence exists", () => {
+  const SAMPLE_OWNER_DECISION = {
+    quote: "All signature checks (Recommended)",
+    kind: "selected",
+    question: "Scope of the signature removal",
+    link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+  };
+
+  function unsignedQuotedExemption(record, extra = {}) {
+    const updated = {
+      ...record,
+      reviewer: { name: "Fernando Homem da Costa (nandohdc)" },
+      ownerDecision: SAMPLE_OWNER_DECISION,
+      ...extra,
+    };
+    delete updated.signed;
+    return updated;
+  }
+
+  it("rejects a structurally valid exemption before its direct-child evidence exists", () => {
     const repository = technicalExemptionFixture();
     assertDiagnostic(runCraChecker(repository), "cra-exemption-unauthorized");
   });
 
   it("accepts an exemption only when one record-only direct child binds the exact candidate tree", () => {
     const repository = technicalExemptionFixture();
-    const { technical, signed } = signExemption(repository);
+    const { technical, signed } = signExemption(repository, (record) => unsignedQuotedExemption(record));
     assert.equal(repository.git(["rev-parse", `${signed}^`]).trim(), technical,
-      "the signed exemption record must be T's direct child");
+      "the governance exemption record must be T's direct child");
 
     assertPasses(runCraChecker(repository), "approved-exemption");
   });
 
   it("rejects an exemption whose content binding names another candidate tree", () => {
     const repository = technicalExemptionFixture();
-    signExemption(repository, (record) => ({
-      ...record,
+    signExemption(repository, (record) => unsignedQuotedExemption(record, {
       reviewedContent: { ...record.reviewedContent, candidateRoot: "0000000000000000000000000000000000000000" },
     }));
 
     assertDiagnostic(runCraChecker(repository), "cra-exemption-unauthorized");
   });
 
-  it("rejects an exemption signed by a different reviewer identity", () => {
+  it("rejects an exemption naming a different reviewer identity", () => {
     const repository = technicalExemptionFixture();
-    signExemption(repository, (record) => ({
-      ...record,
-      reviewer: { ...record.reviewer, name: "CRA Fixture Author" },
+    signExemption(repository, (record) => unsignedQuotedExemption(record, {
+      reviewer: { name: "CRA Fixture Author" },
     }));
 
     assertDiagnostic(runCraChecker(repository), "cra-exemption-unauthorized");
   });
 
-  it("rejects an author assertion that is not marked as a signed exemption", () => {
+  it("rejects an unsigned exemption record that lacks ownerDecision or carries a malformed ownerDecision", () => {
     const repository = technicalExemptionFixture();
     signExemption(repository, (record) => ({ ...record, signed: false }));
 
     assertDiagnostic(runCraChecker(repository), "cra-exemption-unauthorized");
+
+    const malformed = technicalExemptionFixture();
+    signExemption(malformed, (record) => unsignedQuotedExemption(record, {
+      ownerDecision: { quote: "padded ", kind: "typed", link: SAMPLE_OWNER_DECISION.link },
+    }));
+
+    assertDiagnostic(runCraChecker(malformed), "cra-exemption-unauthorized");
   });
 
   it("rejects an exemption without its exact owner grant token", () => {
     const repository = technicalExemptionFixture();
-    signExemption(repository, (record) => ({
-      ...record,
+    signExemption(repository, (record) => unsignedQuotedExemption(record, {
       authorizations: { ...record.authorizations, granted: ["different-grant"] },
     }));
 
@@ -318,7 +340,7 @@ describe("CRA owner-bound exemptions", () => {
 
   it("rejects a duplicate fixed-source exemption binding", () => {
     const repository = technicalExemptionFixture();
-    signExemption(repository);
+    signExemption(repository, (record) => unsignedQuotedExemption(record));
     repository.mutateJson(MANIFEST, (manifest) => {
       manifest.governanceRecords.push({ ...manifest.governanceRecords[0] });
       return manifest;
@@ -328,24 +350,24 @@ describe("CRA owner-bound exemptions", () => {
     assertDiagnostic(runCraChecker(repository), "cra-exemption-unauthorized");
   });
 
-  it("rejects a stale exemption whose signed record is not T's direct child", () => {
+  it("rejects a stale exemption whose record is not T's direct child", () => {
     const repository = technicalExemptionFixture();
     const technical = repository.head();
     repository.write("docs/interposed.md", "# Interposed\n");
     repository.commit("docs: interpose after CRA technical candidate");
-    signExemption(repository, (record) => ({ ...record, reviewedCommit: technical }));
+    signExemption(repository, (record) => unsignedQuotedExemption(record, { reviewedCommit: technical }));
 
     assertDiagnostic(runCraChecker(repository), "cra-exemption-unauthorized");
   });
 
   it("rejects an exemption whose selected change root has moved past the reviewed candidate", () => {
     const repository = technicalExemptionFixture();
-    signExemption(repository);
+    signExemption(repository, (record) => unsignedQuotedExemption(record));
     writeExemptionRecord(repository, (record) => ({
       ...record,
-      rationale: "An edited rationale after signing, so the selected change root no longer matches the reviewed candidate tree.",
+      rationale: "An edited rationale after review, so the selected change root no longer matches the reviewed candidate tree.",
     }));
-    repository.commit("docs: post-sign CRA record edit");
+    repository.commit("docs: post-review CRA record edit");
 
     assertDiagnostic(runCraChecker(repository), "cra-exemption-unauthorized");
   });

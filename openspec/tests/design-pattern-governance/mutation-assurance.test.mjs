@@ -8,6 +8,7 @@ import test from "node:test";
 
 import "./normative-precedence-debt-retirement-controls.mjs";
 import "./normative-precedence-sequential-authorization-controls.mjs";
+import "./owner-decision-quote.test.mjs";
 
 import {
   authorizationCoversDelta,
@@ -299,9 +300,9 @@ test("R3-T030 mixed commit leaves unrelated governance-core path unowned", () =>
   assert.equal(failures[0]?.[0], "openspec-association-absent");
 });
 
-test("R3-T031 mutation preflight resolves exactly 59 live anchors", () => {
+test("R3-T031 mutation preflight resolves exactly 67 live anchors", () => {
   const manifest = loadMutationManifest(root, "openspec/tests/design-pattern-governance/fixtures/normative-precedence/revision-3-mutants.json");
-  assert.equal(manifest.mutants.length, 59);
+  assert.equal(manifest.mutants.length, 67);
   assert.deepEqual(preflightMutationAnchors(root, manifest), []);
 });
 
@@ -313,14 +314,14 @@ test("R3-T032 missing mutation anchor fails preflight", () => {
 });
 
 test("R3-T033 NOT_APPLIED fails mutation assurance before kill-rate interpretation", () => {
-  assert.ok(codes(evaluateMutationSummary({ expected: 59, applied: 58, not_applied: 1, survived: 0, dirty_controls: 0, restoration_mismatches: 0 })).includes("mutation-not-applied"));
+  assert.ok(codes(evaluateMutationSummary({ expected: 67, applied: 66, not_applied: 1, survived: 0, dirty_controls: 0, restoration_mismatches: 0 })).includes("mutation-not-applied"));
 });
 
 test("R3-T034 null controls and byte-identical restoration are accepted", () => {
   const original = Buffer.from("original");
   const restored = Buffer.from(original);
   assert.equal(sha256Bytes(original), sha256Bytes(restored));
-  assert.deepEqual(evaluateMutationSummary({ expected: 59, applied: 59, not_applied: 0, survived: 0, dirty_controls: 0, restoration_mismatches: 0 }), []);
+  assert.deepEqual(evaluateMutationSummary({ expected: 67, applied: 67, not_applied: 0, survived: 0, dirty_controls: 0, restoration_mismatches: 0 }), []);
 });
 
 test("R3-T035 Revision 3 scope excludes contract source generated contract and SDK outputs", () => {

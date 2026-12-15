@@ -121,10 +121,17 @@ function runGit(root, args) {
   return res.stdout.trim();
 }
 
-function commitFixture(root, message, { signed = true } = {}) {
+const DEFAULT_OWNER_DECISION = Object.freeze({
+  quote: "All signature checks (Recommended)",
+  kind: "selected",
+  question: "Scope of the signature removal",
+  link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+  session: "fbc06a8f-dff5-40e6-b365-2567f93ccc26",
+});
+
+function commitFixture(root, message) {
   runGit(root, ["add", "-A"]);
-  const signArgs = signed ? ["-S"] : ["--no-gpg-sign"];
-  runGit(root, ["commit", "-q", ...signArgs, "-m", message]);
+  runGit(root, ["commit", "-q", "--no-gpg-sign", "-m", message]);
   return runGit(root, ["rev-parse", "HEAD"]);
 }
 
@@ -133,19 +140,11 @@ function initSignedGitRepo() {
   runGit(root, ["init", "-q", "-b", "main"]);
   runGit(root, ["config", "user.email", "fixture@example.invalid"]);
   runGit(root, ["config", "user.name", "Fixture"]);
-  const signingKey = resolve(root, ".git/fixture-signing-key");
-  const keygen = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", signingKey], { encoding: "utf8" });
-  assert.equal(keygen.status, 0, keygen.stderr);
-  runGit(root, ["config", "gpg.format", "ssh"]);
-  runGit(root, ["config", "user.signingkey", ".git/fixture-signing-key"]);
-  runGit(root, ["config", "commit.gpgsign", "true"]);
-  const publicKey = readFileSync(`${signingKey}.pub`, "utf8").trim();
-  const fpRes = spawnSync("ssh-keygen", ["-lf", `${signingKey}.pub`, "-E", "sha256"], { encoding: "utf8" });
-  assert.equal(fpRes.status, 0, fpRes.stderr);
-  return { root, publicKey, fingerprint: fpRes.stdout.trim().split(/\s+/)[1] };
+  runGit(root, ["config", "commit.gpgsign", "false"]);
+  return { root };
 }
 
-function buildFixtureRegistry(fingerprint, publicKey) {
+function buildFixtureRegistry() {
   return {
     $schema: "./schemas/governance-authority-registry.schema.json",
     schema: "bloodtrail.governance-authority-registry.v1",
@@ -160,8 +159,7 @@ function buildFixtureRegistry(fingerprint, publicKey) {
     principals: [{
       id: "fixture-owner",
       display_name: "Fixture Owner",
-      roles: ["PROJECT_OWNER"],
-      ssh_signing_keys: [{ fingerprint, public_key: publicKey, status: "ACTIVE" }]
+      roles: ["PROJECT_OWNER"]
     }]
   };
 }
@@ -195,11 +193,11 @@ function seedGovernanceFixtures(root, policy, registry) {
 }
 
 function makeSignedSequentialRepo() {
-  const { root, publicKey, fingerprint } = initSignedGitRepo();
+  const { root } = initSignedGitRepo();
   const policy = structuredClone(livePolicy);
   policy.debt_rules = [];
   policy.semantic_assertions = [];
-  seedGovernanceFixtures(root, policy, buildFixtureRegistry(fingerprint, publicKey));
+  seedGovernanceFixtures(root, policy, buildFixtureRegistry());
 
   const base = commitFixture(root, "baseline");
   const baseTree = runGit(root, ["rev-parse", `${base}^{tree}`]);
@@ -222,7 +220,7 @@ function makeSignedSequentialRepo() {
   };
 }
 
-function buildAuthJson(ctx, { id, scopePaths, status = "CURRENT", boundaryParent = null, supersession = null }) {
+function buildAuthJson(ctx, { id, scopePaths, status = "CURRENT", boundaryParent = null, supersession = null, ownerDecision = DEFAULT_OWNER_DECISION }) {
   const record = {
     $schema: "../../../governance/schemas/change-authorization.schema.json",
     schema: "bloodtrail.change-authorization.v1",
@@ -244,6 +242,7 @@ function buildAuthJson(ctx, { id, scopePaths, status = "CURRENT", boundaryParent
     authorized_capabilities: ["change-governance"],
     authorized_delta_objects: { "change-governance": ctx.deltaObject }
   };
+  if (ownerDecision !== null && ownerDecision !== undefined) record.owner_decision = ownerDecision;
   if (boundaryParent) record.boundary_parent = boundaryParent;
   if (supersession !== null) record.supersession = supersession;
   return record;
@@ -254,14 +253,19 @@ function commitSequentialPair(ctx, {
   succScope,
   interval1Files = {},
   rootStatus = "CURRENT",
-  rootSigned = true,
-  succSigned = true,
+  rootOwnerDecision = DEFAULT_OWNER_DECISION,
+  succOwnerDecision = DEFAULT_OWNER_DECISION,
   overrideBoundaryParent = undefined
 }) {
   const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
   const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
-  writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", status: rootStatus, scopePaths: rootScope }));
-  const cA = commitFixture(ctx.root, "root auth", { signed: rootSigned });
+  writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, {
+    id: "auth-root",
+    status: rootStatus,
+    scopePaths: rootScope,
+    ownerDecision: rootOwnerDecision,
+  }));
+  const cA = commitFixture(ctx.root, "root auth");
   const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
 
   let pB = cA;
@@ -276,6 +280,7 @@ function commitSequentialPair(ctx, {
     id: "auth-successor",
     scopePaths: succScope,
     boundaryParent,
+    ownerDecision: succOwnerDecision,
     supersession: {
       predecessor_id: "auth-root",
       predecessor_path: rootPath,
@@ -286,7 +291,7 @@ function commitSequentialPair(ctx, {
     }
   });
   writeJsonFixture(ctx.root, succPath, succRecord);
-  const cB = commitFixture(ctx.root, "successor auth", { signed: succSigned });
+  const cB = commitFixture(ctx.root, "successor auth");
   return { rootPath, succPath, cA, pB, cB, rootBlobSha256 };
 }
 
@@ -519,16 +524,16 @@ test("G2-2.3b discoverAuthorizations resolves valid signed sequential chain and 
   assert.ok(committed.diagnostics.some((d) => d.code === "historical-status-mutation"));
 }));
 
-test("G2-2.3c discoverAuthorizations rejects unsigned successor (invalid-signature) and unsigned historical predecessor (historical-signature-invalid)", () => {
+test("G2-2.3c discoverAuthorizations rejects successor and historical predecessor lacking owner_decision", () => {
   withSignedSequentialRepo((ctx) => {
     const { succPath } = commitSequentialPair(ctx, {
       rootScope: [`${ctx.changeRel}/`],
       succScope: [`${ctx.changeRel}/`],
-      succSigned: false
+      succOwnerDecision: null
     });
     const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
     assert.equal(res.current, null);
-    assert.ok(res.diagnostics.some((d) => d.code === "invalid-signature" && d.path === succPath));
+    assert.ok(res.diagnostics.some((d) => d.code === "owner-decision-missing" && d.path === succPath));
   });
 
   withSignedSequentialRepo((ctx) => {
@@ -536,11 +541,11 @@ test("G2-2.3c discoverAuthorizations rejects unsigned successor (invalid-signatu
       rootScope: [`${ctx.changeRel}/`],
       succScope: [`${ctx.changeRel}/`],
       rootStatus: "SUPERSEDED",
-      rootSigned: false
+      rootOwnerDecision: null
     });
     const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
     assert.equal(res.current, null);
-    assert.ok(res.diagnostics.some((d) => d.code === "historical-signature-invalid" && d.path === rootPath));
+    assert.ok(res.diagnostics.some((d) => d.code === "owner-decision-missing" && d.path === rootPath));
   });
 });
 
@@ -655,7 +660,7 @@ test("G2-2.4b inspectRepository evaluates discrete intervals (C_A, P_B] and (C_B
   writeFixtureFile(ctx.root, "packages/succ/from-side.txt", "successor scope on side branch\n");
   commitFixture(ctx.root, "side branch successor-scope commit");
   runGit(ctx.root, ["checkout", "-q", "main"]);
-  runGit(ctx.root, ["merge", "-q", "--no-ff", "-S", "-m", "merge valid side branch", "side-valid"]);
+  runGit(ctx.root, ["merge", "-q", "--no-ff", "-m", "merge valid side branch", "side-valid"]);
   assert.deepEqual(inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base }).diagnostics.filter((d) => scopeCodes.has(d.code)), []);
 
   // Merged side branch forked at pB touching root-only path -> must fail with successor-scope-violation (Finding 2)
@@ -663,7 +668,7 @@ test("G2-2.4b inspectRepository evaluates discrete intervals (C_A, P_B] and (C_B
   writeFixtureFile(ctx.root, "packages/pred/leaked-on-side.txt", "root-only path on post-cB merge\n");
   commitFixture(ctx.root, "side branch predecessor-scope leak");
   runGit(ctx.root, ["checkout", "-q", "main"]);
-  runGit(ctx.root, ["merge", "-q", "--no-ff", "-S", "-m", "merge leaking side branch", "side-leak"]);
+  runGit(ctx.root, ["merge", "-q", "--no-ff", "-m", "merge leaking side branch", "side-leak"]);
 
   const leaked = inspectRepository(ctx.root, ctx.policy, { stage: "candidate", baseCommit: ctx.base });
   assert.ok(leaked.diagnostics.some((d) => d.code === "successor-scope-violation" && d.path === "packages/pred/leaked-on-side.txt"));
@@ -764,45 +769,27 @@ test("SEQ-T003 successor lacking required supersession binding fails closed with
   assert.ok(incomplete.diagnostics.some((d) => d.code === "missing-supersession-binding"));
 });
 
-test("SEQ-T004 unsigned or wrong-key-signed successor authorization fails closed with invalid-signature", () => {
+test("SEQ-T004 successor authorization missing or malformed owner_decision fails closed with owner-decision-missing", () => {
   withSignedSequentialRepo((ctx) => {
     const { succPath } = commitSequentialPair(ctx, {
       rootScope: ["packages/pred/"],
       succScope: ["packages/succ/"],
-      succSigned: false
+      succOwnerDecision: null
     });
     const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
     assert.equal(res.current, null);
-    assert.ok(res.diagnostics.some((d) => d.code === "invalid-signature" && d.path === succPath));
+    assert.ok(res.diagnostics.some((d) => d.code === "owner-decision-missing" && d.path === succPath));
   });
 
   withSignedSequentialRepo((ctx) => {
-    const rogueKey = resolve(ctx.root, ".git/rogue-signing-key");
-    const keygen = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", rogueKey], { encoding: "utf8" });
-    assert.equal(keygen.status, 0, keygen.stderr);
-    const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
-    const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
-    writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
-    const cA = commitFixture(ctx.root, "root auth");
-    const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
-    runGit(ctx.root, ["config", "user.signingkey", ".git/rogue-signing-key"]);
-    writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
-      id: "auth-successor",
-      scopePaths: ["packages/succ/"],
-      boundaryParent: cA,
-      supersession: {
-        predecessor_id: "auth-root",
-        predecessor_path: rootPath,
-        predecessor_blob_sha256: rootBlobSha256,
-        predecessor_commit: cA,
-        change_id: ctx.changeId,
-        operation: "IMPLEMENT"
-      }
-    }));
-    commitFixture(ctx.root, "rogue-signed successor");
+    const { succPath } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ/"],
+      succOwnerDecision: { ...DEFAULT_OWNER_DECISION, link: "https://evil.example/issues/1#issuecomment-1" }
+    });
     const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
     assert.equal(res.current, null);
-    assert.ok(res.diagnostics.some((d) => d.code === "invalid-signature" && d.path === succPath));
+    assert.ok(res.diagnostics.some((d) => d.code === "owner-decision-link-invalid" && d.path === succPath));
   });
 });
 
@@ -975,16 +962,16 @@ test("SEQ-T012 predecessor-only path touched after C_B fails with successor-scop
   assert.equal(res.diagnostics.some((d) => d.code === "successor-scope-violation" && d.path === "packages/alien/neither.txt"), false);
 }));
 
-test("SEQ-T013 historical superseded predecessor failing cryptographic verification fails closed with historical-signature-invalid", () => withSignedSequentialRepo((ctx) => {
+test("SEQ-T013 historical superseded predecessor missing owner_decision fails closed with owner-decision-missing", () => withSignedSequentialRepo((ctx) => {
   const { rootPath } = commitSequentialPair(ctx, {
     rootScope: ["packages/pred/"],
     succScope: ["packages/succ/"],
-    rootSigned: false,
-    succSigned: true
+    rootOwnerDecision: null,
+    succOwnerDecision: DEFAULT_OWNER_DECISION
   });
   const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
   assert.equal(res.current, null);
-  assert.ok(res.diagnostics.some((d) => d.code === "historical-signature-invalid" && d.path === rootPath));
+  assert.ok(res.diagnostics.some((d) => d.code === "owner-decision-missing" && d.path === rootPath));
 }));
 
 test("SEQ-T014 discrete commit intervals (C_A, P_B] and (C_B, HEAD] validate independently with RESOLVE_DEBT immunity", () => withSignedSequentialRepo((ctx) => {
@@ -1260,25 +1247,13 @@ test("NC-SEQ-024 tampered historical predecessor blob and revoked lineage fail c
   assert.ok(revoked.diagnostics.some((d) => d.code === "authorization-lineage-revoked"));
 });
 
-function generateExtraSigner(root, keyName) {
-  const keyPath = resolve(root, `.git/${keyName}`);
-  const keygen = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", keyPath], { encoding: "utf8" });
-  assert.equal(keygen.status, 0, keygen.stderr);
-  const publicKey = readFileSync(`${keyPath}.pub`, "utf8").trim();
-  const fpRes = spawnSync("ssh-keygen", ["-lf", `${keyPath}.pub`, "-E", "sha256"], { encoding: "utf8" });
-  assert.equal(fpRes.status, 0, fpRes.stderr);
-  return { relKey: `.git/${keyName}`, publicKey, fingerprint: fpRes.stdout.trim().split(/\s+/)[1] };
-}
-
 function enrollLimitedRolePrincipal(ctx, id, roles) {
-  const signer = generateExtraSigner(ctx.root, `key-${id}`);
   const regPath = ctx.policy.repository_evidence.authority_registry_path;
   const reg = JSON.parse(readFileSync(resolve(ctx.root, regPath), "utf8"));
   reg.principals.push({
     id,
     display_name: id,
-    roles,
-    ssh_signing_keys: [{ fingerprint: signer.fingerprint, public_key: signer.publicKey, status: "ACTIVE" }]
+    roles
   });
   writeJsonFixture(ctx.root, regPath, reg);
   ctx.base = commitFixture(ctx.root, `enroll ${id} in baseline registry`);
@@ -1287,27 +1262,24 @@ function enrollLimitedRolePrincipal(ctx, id, roles) {
   ctx.proposalCommit = commitFixture(ctx.root, "refresh proposal after baseline");
   ctx.proposalTree = runGit(ctx.root, ["rev-parse", `${ctx.proposalCommit}^{tree}`]);
   ctx.changeSubtree = runGit(ctx.root, ["rev-parse", `${ctx.proposalCommit}:${ctx.changeRel}`]);
-  return signer;
 }
 
 function assertPredecessorRoleChecked() {
   withSignedSequentialRepo((ctx) => {
-    const reviewer = enrollLimitedRolePrincipal(ctx, "fixture-reviewer", ["REVIEWER"]);
+    enrollLimitedRolePrincipal(ctx, "fixture-reviewer", ["REVIEWER"]);
     const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
     const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
     const rootRec = { ...buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }), principal_id: "fixture-reviewer" };
-    runGit(ctx.root, ["config", "user.signingkey", reviewer.relKey]);
     writeJsonFixture(ctx.root, rootPath, rootRec);
-    const cA = commitFixture(ctx.root, "reviewer-signed predecessor claiming PROJECT_OWNER");
+    const cA = commitFixture(ctx.root, "reviewer predecessor claiming PROJECT_OWNER");
     const rootSha = sha256Hex(resolve(ctx.root, rootPath));
-    runGit(ctx.root, ["config", "user.signingkey", ".git/fixture-signing-key"]);
     writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
       id: "auth-successor",
       scopePaths: ["packages/succ/"],
       boundaryParent: cA,
       supersession: { predecessor_id: "auth-root", predecessor_path: rootPath, predecessor_blob_sha256: rootSha, predecessor_commit: cA, change_id: ctx.changeId, operation: "IMPLEMENT" }
     }));
-    commitFixture(ctx.root, "valid owner-signed successor");
+    commitFixture(ctx.root, "valid owner successor");
     const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
     assert.equal(res.current, null);
     assert.ok(res.diagnostics.some((d) => d.code === "authorization-authority-invalid" && d.path === rootPath));
@@ -1316,13 +1288,12 @@ function assertPredecessorRoleChecked() {
 
 function assertSuccessorRoleAndUnknownPrincipalChecked() {
   withSignedSequentialRepo((ctx) => {
-    const reviewer = enrollLimitedRolePrincipal(ctx, "fixture-reviewer", ["REVIEWER"]);
+    enrollLimitedRolePrincipal(ctx, "fixture-reviewer", ["REVIEWER"]);
     const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
     const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
     writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
-    const cA = commitFixture(ctx.root, "valid owner-signed root");
+    const cA = commitFixture(ctx.root, "valid owner root");
     const rootSha = sha256Hex(resolve(ctx.root, rootPath));
-    runGit(ctx.root, ["config", "user.signingkey", reviewer.relKey]);
     writeJsonFixture(ctx.root, succPath, {
       ...buildAuthJson(ctx, {
         id: "auth-successor",
@@ -1332,7 +1303,7 @@ function assertSuccessorRoleAndUnknownPrincipalChecked() {
       }),
       principal_id: "fixture-reviewer"
     });
-    commitFixture(ctx.root, "reviewer-signed successor claiming PROJECT_OWNER");
+    commitFixture(ctx.root, "reviewer successor claiming PROJECT_OWNER");
     const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
     assert.equal(res.current, null);
     assert.ok(res.diagnostics.some((d) => d.code === "authorization-authority-invalid" && d.path === succPath));
@@ -1353,33 +1324,17 @@ function assertChainRoleAndPrincipalChecked() {
   assertSuccessorRoleAndUnknownPrincipalChecked();
 }
 
-test("NC-SEQ-025 rogue-key historical signature and unauthorized chain principal/role fail closed", () => {
+test("NC-SEQ-025 historical predecessor lacking owner_decision and unauthorized chain principal/role fail closed", () => {
   withSignedSequentialRepo((ctx) => {
-    const rogue = generateExtraSigner(ctx.root, "rogue-hist-key");
-    const rootPath = `${ctx.changeRel}/authorizations/auth-root.json`;
-    const succPath = `${ctx.changeRel}/authorizations/auth-successor.json`;
-    runGit(ctx.root, ["config", "user.signingkey", rogue.relKey]);
-    writeJsonFixture(ctx.root, rootPath, buildAuthJson(ctx, { id: "auth-root", scopePaths: ["packages/pred/"] }));
-    const cA = commitFixture(ctx.root, "rogue-signed historical predecessor");
-    const rootBlobSha256 = sha256Hex(resolve(ctx.root, rootPath));
-    runGit(ctx.root, ["config", "user.signingkey", ".git/fixture-signing-key"]);
-    writeJsonFixture(ctx.root, succPath, buildAuthJson(ctx, {
-      id: "auth-successor",
-      scopePaths: ["packages/succ/"],
-      boundaryParent: cA,
-      supersession: {
-        predecessor_id: "auth-root",
-        predecessor_path: rootPath,
-        predecessor_blob_sha256: rootBlobSha256,
-        predecessor_commit: cA,
-        change_id: ctx.changeId,
-        operation: "IMPLEMENT"
-      }
-    }));
-    commitFixture(ctx.root, "valid owner-signed successor");
+    const { rootPath } = commitSequentialPair(ctx, {
+      rootScope: ["packages/pred/"],
+      succScope: ["packages/succ/"],
+      rootOwnerDecision: null,
+      succOwnerDecision: DEFAULT_OWNER_DECISION
+    });
     const res = discoverAuthorizations(resolve(ctx.root, ctx.changeRel), ctx.root, ctx.policy, { operation: "IMPLEMENT", baseCommit: ctx.base });
     assert.equal(res.current, null);
-    assert.ok(res.diagnostics.some((d) => d.code === "historical-signature-invalid" && d.path === rootPath));
+    assert.ok(res.diagnostics.some((d) => d.code === "owner-decision-missing" && d.path === rootPath));
   });
 
   assertChainRoleAndPrincipalChecked();

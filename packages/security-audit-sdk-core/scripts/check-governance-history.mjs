@@ -1,19 +1,24 @@
+import { existsSync, readFileSync } from "node:fs";
 import { relative, resolve } from "node:path";
 import { byCodePoint, git, packageRoot, repositoryRoot } from "./verification-helpers.mjs";
 import { boundedFailure, lifecycleMetadata } from "./lifecycle-policy.mjs";
 import { repositoryPathProblem } from "./repository-path.mjs";
 
 const OBJECT_ID = /^[0-9a-f]{40}$/;
-const ISO_DATE = /^\d{4}-\d{2}-\d{2}$/;
+const OWNER_DECISION_KEYS = Object.freeze(["quote", "kind", "link", "question", "session"]);
+const OWNER_DECISION_KINDS = Object.freeze(["typed", "selected"]);
+const OWNER_DECISION_LINK = /^https:\/\/github\.com\/nandohdc\/bloodtrail\/(issues|pull)\/[1-9][0-9]*#issuecomment-[1-9][0-9]*$/;
+const DP_POLICY_PATH = "openspec/governance/design-pattern-policy.json";
 // Declared above RECORD_PATH, which resolves it: a const is not initialised until
 // its own line runs.
 const MANIFEST_FILE = "verification-lifecycle.json";
 // The file that carries the records themselves. A reviewed path containing it
-// would be changed by the act of signing.
+// would alter the reviewed content.
 const RECORD_PATH = relative(repositoryRoot, resolve(packageRoot, MANIFEST_FILE)).replaceAll("\\", "/");
 const failures = [];
 const verified = { governed: 0, bound: 0, merges: 0, content: 0, candidateRoots: 0 };
 const records = lifecycleMetadata.governanceRecords;
+const legacyRecords = loadLegacyGovernanceRecordSet();
 
 if (records === undefined) {
   fail("governance-manifest-missing", MANIFEST_FILE, "governanceRecords is absent; governance bindings must be declared as structured data");
@@ -50,7 +55,7 @@ function checkRecord(record, label) {
   checkReviewedContent(label, record);
   checkReviewedCommit(label, record);
   checkAuthorizations(label, record);
-  checkSignature(label, record);
+  checkGovernanceDecision(label, record);
 }
 
 // Every declared commit must resolve. Bound commits carry the stronger property:
@@ -242,31 +247,101 @@ function checkAuthorizations(label, record) {
   }
 }
 
-function checkSignature(label, record) {
-  if (typeof record.signed !== "boolean") {
-    fail("governance-record-shape", label, `signed must be a boolean, found ${describe(record.signed)}`);
-    return;
-  }
+function checkGovernanceDecision(label, record) {
   if (!isNonEmptyStringArray(record.assuranceLimitations)) {
     fail("governance-record-shape", label, `assuranceLimitations must be a non-empty array of strings, found ${describe(record.assuranceLimitations)}`);
   }
-  if (record.signed) checkSignedRecord(label, record);
-  else if (record.reviewer !== undefined) fail("governance-record-shape", label, "an unsigned record must not name a reviewer");
+  if (!hasReviewerShape(record.reviewer)) {
+    fail("governance-reviewer-missing", label, `a governance record must name reviewer.name, found ${describe(record.reviewer)}`);
+  }
+  if (!bindsReviewedContent(record)) {
+    fail("governance-content-binding-missing", label, "a governance record must bind reviewedContent, or declare legacyCommitBinding with a legacyReason; a commit hash alone is not an accepted binding");
+  }
+  if (isLegacyRecord(record)) return;
+  checkOwnerDecisionField(label, record.ownerDecision);
 }
 
-// A signed record binds a content object. The one exception is a record archived
-// before content-object binding existed, which must say so rather than silently
-// fall back to a commit hash the requirement rejects.
-function checkSignedRecord(label, record) {
-  if (!hasReviewerShape(record.reviewer)) {
-    fail("governance-reviewer-missing", label, `a signed record must name reviewer.name and an ISO reviewer.signedAt date, found ${describe(record.reviewer)}`);
+function checkOwnerDecisionField(label, decision) {
+  if (decision === undefined) {
+    fail("owner-decision-missing", label, "non-legacy governance record must carry ownerDecision");
+    return;
   }
-  if (bindsReviewedContent(record)) return;
-  fail(
-    "governance-content-binding-missing",
-    label,
-    "a signed record must bind reviewedContent, or declare legacyCommitBinding with a legacyReason; a commit hash alone is not an accepted binding",
-  );
+  if (!isPlainObject(decision)) {
+    fail("owner-decision-shape", label, "ownerDecision must be a closed object");
+    return;
+  }
+  const extraKey = Object.keys(decision).find((key) => !OWNER_DECISION_KEYS.includes(key));
+  if (extraKey !== undefined) {
+    fail("owner-decision-shape", label, `ownerDecision carries undeclared key ${extraKey}`);
+    return;
+  }
+  checkOwnerDecisionFields(label, decision);
+}
+
+function checkOwnerDecisionFields(label, decision) {
+  if (!isNonEmptyTrimmed(decision.quote)) {
+    fail("owner-decision-quote-invalid", label, "ownerDecision.quote must be a non-empty string without leading or trailing whitespace");
+  }
+  if (!OWNER_DECISION_KINDS.includes(decision.kind)) {
+    fail("owner-decision-shape", label, "ownerDecision.kind must be typed or selected");
+  } else {
+    checkOwnerDecisionKindMeta(label, decision);
+  }
+  if (typeof decision.link !== "string" || !OWNER_DECISION_LINK.test(decision.link)) {
+    fail("owner-decision-link-invalid", label, "ownerDecision.link must target an issue or pull-request comment on nandohdc/bloodtrail");
+  }
+}
+
+function checkOwnerDecisionKindMeta(label, decision) {
+  if (decision.question !== undefined && !isNonEmptyTrimmed(decision.question)) {
+    fail("owner-decision-shape", label, "ownerDecision.question must be a non-empty trimmed string");
+  }
+  if (decision.kind === "selected" && !isNonEmptyTrimmed(decision.question)) {
+    fail("owner-decision-shape", label, "selected ownerDecision must carry question");
+  }
+  if (decision.session !== undefined && !isNonEmptyTrimmed(decision.session)) {
+    fail("owner-decision-shape", label, "ownerDecision.session must be a non-empty trimmed string");
+  }
+}
+
+function isLegacyRecord(record) {
+  if (legacyRecords.size === 0) return false;
+  return legacyRecords.has(canonicalJson(record));
+}
+
+function loadLegacyGovernanceRecordSet() {
+  const baseline = readLegacyBaselineCommit();
+  if (!baseline) return new Set();
+  const baselineText = quietGit(["show", `${baseline}:${RECORD_PATH}`]);
+  if (!baselineText) return new Set();
+  try {
+    const parsed = JSON.parse(baselineText);
+    const list = Array.isArray(parsed?.governanceRecords) ? parsed.governanceRecords : [];
+    return new Set(list.map(canonicalJson));
+  } catch {
+    return new Set();
+  }
+}
+
+function readLegacyBaselineCommit() {
+  const policyPath = resolve(repositoryRoot, DP_POLICY_PATH);
+  if (!existsSync(policyPath)) return null;
+  try {
+    const parsed = JSON.parse(readFileSync(policyPath, "utf8"));
+    const commit = parsed?.owner_decision_rule?.legacy_baseline_commit;
+    return isObjectId(commit) ? commit : null;
+  } catch {
+    return null;
+  }
+}
+
+function canonicalJson(value) {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(",")}]`;
+  if (isPlainObject(value)) {
+    const entries = Object.keys(value).sort(byCodePoint).map((k) => `${JSON.stringify(k)}:${canonicalJson(value[k])}`);
+    return `{${entries.join(",")}}`;
+  }
+  return JSON.stringify(value);
 }
 
 function bindsReviewedContent(record) {
@@ -298,8 +373,7 @@ function hasReviewedEntryShape(entry) {
 
 function hasReviewerShape(reviewer) {
   if (!isPlainObject(reviewer)) return false;
-  if (!isNonEmptyString(reviewer.name)) return false;
-  return isIsoDate(reviewer.signedAt);
+  return isNonEmptyString(reviewer.name);
 }
 
 function labelFor(record, index) {
@@ -319,14 +393,15 @@ function isNonEmptyString(value) {
   return value.length > 0;
 }
 
+function isNonEmptyTrimmed(value) {
+  if (typeof value !== "string") return false;
+  if (value.length === 0) return false;
+  return value.trim() === value;
+}
+
 function isObjectId(value) {
   if (typeof value !== "string") return false;
   return OBJECT_ID.test(value);
-}
-
-function isIsoDate(value) {
-  if (typeof value !== "string") return false;
-  return ISO_DATE.test(value);
 }
 
 function isStringArray(value) {

@@ -1,11 +1,19 @@
 import assert from "node:assert/strict";
-import { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import test from "node:test";
 import { packageRoot, repositoryRoot } from "../../scripts/verification-helpers.mjs";
 import { runDisposableGit } from "./disposable-git.mjs";
+
+const SAMPLE_OWNER_DECISION = Object.freeze({
+  quote: "All signature checks (Recommended)",
+  kind: "selected",
+  question: "Scope of the signature removal",
+  link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+  session: "fbc06a8f-dff5-40e6-b365-2567f93ccc26",
+});
 
 // Real history, not fixtures. Each of these is the exact defect class the gate
 // exists for, and the remediation packet asserted the first two in prose while
@@ -132,6 +140,9 @@ test("G-02 narrowing a reviewed-content binding keeps the gate green but violate
       .find((entry) => entry.change === "establish-design-pattern-governance");
     assert.ok(record?.reviewedContent?.entries?.length > 0, "control record must carry reviewed content");
     record.reviewedContent.entries.pop();
+    delete record.signed;
+    record.reviewer = { name: record.reviewer.name };
+    record.ownerDecision = { ...SAMPLE_OWNER_DECISION };
   });
   // Same bypass shape: every remaining declared entry is valid, so the gate
   // stays green while the binding it is supposed to protect has shrunk.
@@ -172,11 +183,12 @@ test("M-GH-D a removed manifest is rejected rather than vacuously passing", () =
 // The binding is removed explicitly rather than assumed absent. This control used
 // to rely on the governed record being unsigned, so it silently stopped testing
 // anything the moment that record was signed with a real binding.
-test("M-GH-E a signed record with no content-object binding is rejected", () => {
+test("M-GH-E an unsigned quoted record with no content-object binding is rejected", () => {
   const root = caseRepository("signed-without-content-object");
   mutate(root, (record) => {
-    record.signed = true;
-    record.reviewer = { name: "Synthetic Verification Reviewer", signedAt: "2099-01-02" };
+    delete record.signed;
+    record.reviewer = { name: "Synthetic Verification Reviewer" };
+    record.ownerDecision = { ...SAMPLE_OWNER_DECISION };
     delete record.reviewedContent;
     delete record.legacyCommitBinding;
   });
@@ -298,7 +310,10 @@ test("M-GH-H a record withholding nothing is rejected", () => {
 // showing the same input then passes.
 test("M-GH-I removing the ancestor check lets the non-ancestor binding pass", () => {
   const root = caseRepository("ancestor-check-removed");
-  mutate(root, (record) => record.boundCommits.push(UNREACHABLE_COMMIT));
+  mutate(root, (record) => {
+    record.boundCommits.push(UNREACHABLE_COMMIT);
+    record.ownerDecision = { ...SAMPLE_OWNER_DECISION };
+  });
   fails(root, "governance-commit-not-ancestor");
   mutateChecker(root, "requireAncestor && !isAncestorOfHead(commit)", "false");
   succeeds(root);
@@ -307,6 +322,9 @@ test("M-GH-I removing the ancestor check lets the non-ancestor binding pass", ()
 test("M-GH-J removing the parent-count comparison lets the squash pass as a merge", () => {
   const root = caseRepository("parent-count-check-removed");
   declareMerge(root, SQUASHED_COMMIT, 2);
+  mutate(root, (record) => {
+    record.ownerDecision = { ...SAMPLE_OWNER_DECISION };
+  });
   fails(root, "governance-merge-parent-count");
   mutateChecker(root, "actualParents !== entry.expectedParents", "false");
   succeeds(root);
@@ -314,10 +332,41 @@ test("M-GH-J removing the parent-count comparison lets the squash pass as a merg
 
 test("M-GH-K removing the resolution check lets the unresolvable commit pass", () => {
   const root = caseRepository("resolution-check-removed");
-  mutate(root, (record) => record.governedCommits.push(MISSING_COMMIT));
+  mutate(root, (record) => {
+    record.governedCommits.push(MISSING_COMMIT);
+    record.ownerDecision = { ...SAMPLE_OWNER_DECISION };
+  });
   fails(root, "governance-commit-unresolvable");
   mutateChecker(root, "!commitResolves(commit)", "false");
   succeeds(root);
+});
+
+test("M-GH-V unsigned quoted record passes while edited legacy record or new signed:true without ownerDecision fails", () => {
+  const validUnsigned = caseRepository("unsigned-quoted-record");
+  sign(validUnsigned, {});
+  succeeds(validUnsigned);
+
+  const editedLegacy = caseRepository("edited-legacy-without-owner-decision");
+  mutate(editedLegacy, (record) => {
+    record.policy = "Edited one byte of legacy governance record.";
+  });
+  fails(editedLegacy, "owner-decision-missing");
+
+  const newSignedNoQuote = caseRepository("new-signed-without-owner-decision");
+  mutateLifecycle(newSignedNoQuote, (lifecycle) => {
+    const sample = structuredClone(lifecycle.governanceRecords.find((entry) => entry.change === GOVERNED_RECORD));
+    sample.change = "new-signed-without-quote";
+    lifecycle.governanceRecords.push(sample);
+  });
+  fails(newSignedNoQuote, "owner-decision-missing");
+
+  const malformedLink = caseRepository("malformed-owner-decision-link");
+  mutate(malformedLink, (record) => {
+    delete record.signed;
+    record.reviewer = { name: "Synthetic Verification Reviewer" };
+    record.ownerDecision = { ...SAMPLE_OWNER_DECISION, link: "https://github.com/nandohdc/bloodtrail/issues/1004" };
+  });
+  fails(malformedLink, "owner-decision-link-invalid");
 });
 
 /**
@@ -417,8 +466,9 @@ function sign(root, overrides = {}) {
     ? overrides.candidateRoot
     : git(root, ["rev-parse", "HEAD^{tree}"]).stdout.trim();
   mutate(root, (record) => {
-    record.signed = true;
-    record.reviewer = { name: "Synthetic Verification Reviewer", signedAt: "2099-01-02" };
+    delete record.signed;
+    record.reviewer = { name: "Synthetic Verification Reviewer" };
+    record.ownerDecision = { ...SAMPLE_OWNER_DECISION };
     record.reviewedContent = {
       kind: "tree",
       ...(candidateRoot === null ? {} : { candidateRoot }),
@@ -476,6 +526,12 @@ function overlayControl(root) {
   for (const file of ["verification-lifecycle.json", "package.json"]) {
     cpSync(resolve(packageRoot, file), resolve(destination, file), { force: true });
   }
+  mkdirSync(resolve(root, "openspec/governance"), { recursive: true });
+  cpSync(
+    resolve(repositoryRoot, "openspec/governance/design-pattern-policy.json"),
+    resolve(root, "openspec/governance/design-pattern-policy.json"),
+    { force: true },
+  );
 }
 
 function git(root, args) {
