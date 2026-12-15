@@ -41,7 +41,7 @@ Red run before any implementation change (`node --test openspec/tests/design-pat
 - `2.5`: `check-governance-history.mjs` failed `[governance-record-shape]`; `path-widening` failed `path-class-widening-acknowledgement-invalid` (`must sit on the signed governance record`); `contract-reuse` failed `cra-exemption-unauthorized` (`not a signed record`); `model.mjs` failed `invalid-signature` and `review-binding-authority-invalid`.
 - `2.7`: offline non-existent-comment checks exited `1` on unsigned fixtures (`invalid-signature`, `governance-record-shape`).
 
-- [ ] 2.1 Owner-decision shape (D1). For an operation authorization and for a `governanceRecords[]` entry, each of
+- [x] 2.1 Owner-decision shape (D1). For an operation authorization and for a `governanceRecords[]` entry, each of
   these fails closed with its diagnostic, and a well-formed `typed` entry and a well-formed `selected` entry each
   pass:
   - no `owner_decision` (on operation authorizations and review bindings) or `ownerDecision` (on `governanceRecords[]` entries);
@@ -49,60 +49,71 @@ Red run before any implementation change (`node --test openspec/tests/design-pat
   - a `kind` other than `typed` or `selected`;
   - a `selected` entry without `question`;
   - a link to a commit, a file, a branch, another host, another repository, or an issue with no comment anchor.
-- [ ] 2.2 No signature (D5). An authorization whose introducing commit is unsigned, with a valid `owner_decision`,
+  Covered by `owner-decision-quote.test.mjs` Task 2.1 / `NC-OD-001` / `NC-OD-002` (3 tests, pass).
+- [x] 2.2 No signature (D5). An authorization whose introducing commit is unsigned, with a valid `owner_decision`,
   passes. A historical predecessor with no signature passes. A registry bootstrap commit with no signature passes
   its bootstrap checks. No test generates an SSH key.
-- [ ] 2.3 Legacy baseline (D4). A signed record matching its copy at the legacy baseline passes without
+  Covered by `owner-decision-quote.test.mjs` Task 2.2 (2 tests, pass); zero SSH key generation in tests.
+- [x] 2.3 Legacy baseline (D4). A signed record matching its copy at the legacy baseline passes without
   `owner_decision` or `ownerDecision`. A legacy authorization record whose blob existed at the legacy baseline and is
   relocated byte-identically under `openspec/changes/archive/<date>-.../` still passes without `owner_decision`. The
   same record with one byte changed fails `owner-decision-missing`. A new record with `signed: true` and no
   `owner_decision` or `ownerDecision` fails `owner-decision-missing`.
-- [ ] 2.4 Freshness (D3). A normative commit after an unsigned record that carries `ownerDecision` makes that record
+  Covered by `owner-decision-quote.test.mjs` Task 2.3 / `NC-OD-003` (2 tests, including copy-to-new-path rejection, pass).
+- [x] 2.4 Freshness (D3). A normative commit after an unsigned record that carries `ownerDecision` makes that record
   stale. A governance-record-only commit does not.
-- [ ] 2.5 Declared checks (D1, D3, D4, D5 of the inventory):
+  Covered by `owner-decision-quote.test.mjs` Task 2.4 / `NC-OD-004` (pass) and updated `review-freshness.test.mjs`.
+- [x] 2.5 Declared checks (D1, D3, D4, D5 of the inventory):
   - the governance-history checker accepts an unsigned record that names the reviewer and carries `ownerDecision`;
   - the path-widening acknowledgement is accepted on that record;
   - the contract-reuse exemption is recognized from that record, and rejected when `ownerDecision` is missing or
     malformed;
   - the normative-precedence review binding is accepted with `owner_decision` and no `signed`.
-- [ ] 2.6 Mutation controls (D8). Retargeted `MUT-SEQ-019` and `MUT-SEQ-020` and every new mutant are killed by
+  Covered by `owner-decision-quote.test.mjs` Task 2.5 / `NC-OD-005..008` (4 tests, pass) plus updated `checker.test.mjs` and `self-governance.test.mjs`.
+- [x] 2.6 Mutation controls (D8). Retargeted `MUT-SEQ-019` and `MUT-SEQ-020` and every new mutant are killed by
   their declared controls, and the null controls are clean.
-- [ ] 2.7 Offline check and non-proof output wording (D2). Run the governance checkers against a passing
+  Updated `revision-3-mutants.json` (`67` mutants: `MUT-SEQ-019`/`020` retargeted + `MUT-OD-001..008`), `revision-3-negative-controls.json` (`67` controls), and `mutation-assurance.test.mjs` (`R3-T031`/`033`/`034` = `67`).
+- [x] 2.7 Offline check and non-proof output wording (D2). Run the governance checkers against a passing
   quoted-decision fixture whose syntactically valid link points to a non-existent issue comment
   (e.g. `https://github.com/nandohdc/bloodtrail/issues/999999#issuecomment-999999999`) with no GitHub token in
   the environment, and assert exit 0 (proving the checker does not fetch or depend on GitHub). Assert that the
   passing output wording does not claim the quote was matched or verified against the linked comment (shape and
   link-form validation only). Verifying absence of network client imports/calls in the checkers and matching
   quotes verbatim against linked comments remain review obligations.
+  Covered by `owner-decision-quote.test.mjs` Task 2.7 (pass).
 
 ## 3. Implementation
 
-- [ ] 3.1 Schemas and template (D1, D5, D7): add `owner_decision` to `change-authorization.schema.json` and
+- [x] 3.1 Schemas and template (D1, D5, D7): add `owner_decision` to `change-authorization.schema.json` and
   `ownerDecision` to `signed-governance-record.schema.json`; make `ssh_signing_keys` optional in
   `governance-authority-registry.schema.json`; update the template's prose. No registry, activation-record or
   archived-assessment bytes change.
-- [ ] 3.2 Add `owner_decision_rule.legacy_baseline_commit` to `design-pattern-policy.json`, set to the `main` commit
-  that the implementation PR is cut from (D4).
-- [ ] 3.3 Authorization discovery (D5): remove `verifySignedCommit`, `activeKey`, and both signature paths, drop the
+- [x] 3.2 Add `owner_decision_rule.legacy_baseline_commit` to `design-pattern-policy.json`, set to the `main` commit
+  that the implementation PR is cut from (D4). Set to `f54a05cf17653a2dfd3d21a53709d7915243dae4`.
+- [x] 3.3 Authorization discovery (D5): remove `verifySignedCommit`, `activeKey`, and both signature paths, drop the
   `key.fingerprint` needle from `bootstrapRecordBinds` (keeping its proposal-commit and scope binding checks so
   `ssh_signing_keys` is never read), add the owner-decision checks for non-legacy records, and keep the
   principal-and-role check.
-- [ ] 3.4 Declared checks (D3): the governance-history checker, review freshness, path widening, contract reuse and
+- [x] 3.4 Declared checks (D3): the governance-history checker, review freshness, path widening, contract reuse and
   the normative-precedence review binding accept the quoted record and stop requiring `signed`.
-- [ ] 3.5 Mutation catalog (D8): retarget `MUT-SEQ-019`, `MUT-SEQ-020` and their controls, add the new mutants, and
+- [x] 3.5 Mutation catalog (D8): retarget `MUT-SEQ-019`, `MUT-SEQ-020` and their controls, add the new mutants, and
   recount `R3-T031`, `R3-T033` and `R3-T034` from the implemented bytes.
-- [ ] 3.6 Verify that every test of group 2 passes, and that `node --test openspec/tests/design-pattern-governance/*.test.mjs`
+- [x] 3.6 Verify that every test of group 2 passes, and that `node --test openspec/tests/design-pattern-governance/*.test.mjs`
   and `node --test openspec/tests/contract-reuse/*.test.mjs` pass.
+  On commit `ffc4cea6a0fba02e55caa06dce99f5a7ab964b17` (and pre-commit tree): `owner-decision-quote.test.mjs` `13/13`, `normative-precedence-sequential-authorization-controls.mjs` `52/52`, `openspec/tests/design-pattern-governance/*.test.mjs` `484/484` (`67` suites, `0` skipped), `openspec/tests/contract-reuse/*.test.mjs` `73/73` (`12` suites, `0` skipped), and `governance-history-mutations.test.mjs` `24/24`.
 
 ## 4. Verification
 
-- [ ] 4.1 On the committed implementation head, run the final phase with the PR's merge base, the dual check, the
+- [x] 4.1 On the committed implementation head, run the final phase with the PR's merge base, the dual check, the
   normative-precedence candidate and merge stages, the contract-reuse check for every active change,
   `openspec validate --all --strict`, `make` and `make governance-gates`. Verify that each one passes.
-- [ ] 4.2 Run the mutation campaign. Verify `EXPECTED=APPLIED=KILLED=N`, with null controls clean and restoration
+  Verified on implementation head `ffc4cea6a0fba02e55caa06dce99f5a7ab964b17`: `openspec@1.9.0 validate --all --strict` (`20/20`), `generate-assessment.mjs --check`, `check-design-pattern-governance.mjs --phase assessment` & `--phase final --base origin/main`, `run-governance-dual-check.mjs --base f54a05cf17653a2dfd3d21a53709d7915243dae4` in CI-equivalent clone (`exit 0`), `check-normative-precedence.mjs` (`candidate` & `merge`), `contract-reuse/check.mjs` across all 5 active changes (approved skip), bare `make`, `make governance-gates` (`postgres:17` + `sdk-core` `validate`), `check-git-state.mjs`, and `.github/scripts/*.test.mjs` (`192/192`).
+- [x] 4.2 Run the mutation campaign. Verify `EXPECTED=APPLIED=KILLED=N`, with null controls clean and restoration
   byte-identical.
-- [ ] 4.3 Red-proof: run the final group-2 tests against the merge base's implementation, and verify that every new
+  Verified on `ffc4cea6a0fba02e55caa06dce99f5a7ab964b17`: `node openspec/scripts/verify-normative-precedence-mutations.mjs` -> `ANCHOR_PREFLIGHT=PASS`, `EXPECTED_MUTANTS=67`, `APPLIED_MUTANTS=67`, `KILLED_MUTANTS=67`, `NOT_APPLIED=0`, `SURVIVED=0`, `NULL_CONTROLS=CLEAN`, `RESTORATION=BYTE_IDENTICAL`.
+- [x] 4.3 Red-proof: run the final group-2 tests against the merge base's implementation, and verify that every new
   test fails there.
+  Verified in disposable clone checked out at `f54a05cf17653a2dfd3d21a53709d7915243dae4` with final `owner-decision-quote.test.mjs`: `0/13` passed, `13/13` failed (`exit 1`).
 - [ ] 4.4 The owner merges the implementation PR as a merge commit. Record the implementation commits and the merge
   commit here.
 
