@@ -159,6 +159,20 @@ is refused `CREATE`, `DROP`, `DELETE` and `TRUNCATE`, with a planted `DELETE` gr
 emulated RDS and the live RDS instance. With one major version, a conformance result in CI says something
 about live.
 
+PostgreSQL storage and migration, minor choices made under #979:
+- **Pool timeouts:** `PostgresStorageConfig` configures `pg.Pool` with `connectionTimeoutMillis`,
+  `queryTimeoutMillis` (`query_timeout`), and `keepAliveInitialDelayMillis` (each defaulting to `5_000` ms)
+  together with `keepAlive: true`. A query timeout after send maps to `indeterminate`; an acquire or connect
+  timeout before send maps to `failed` (`backend`).
+- **SQLSTATE failure mapping:** `put()` maps SQLSTATE classes `22`, `23`, `25`, `28`, `40`, `42`, `53`, and
+  `54` to `failed` (`backend`), explicitly excluding `40003` (`statement_completion_unknown`), which maps to
+  `indeterminate`.
+- **Fail-closed privilege verification:** `migrate()` revokes `CREATE` on `public` and `TEMP`/`CREATE` on the
+  current database from `PUBLIC` and the writer role, then checks `has_database_privilege` and
+  `has_schema_privilege` before committing so a silent non-owner `REVOKE` warning rolls back the migration
+  instead of leaving temporary-object creation open. When the RDS master user owns the database rather than
+  `collector_migrator`, the one-off RDS bootstrap revokes `TEMP` and `CREATE` on the database from `PUBLIC`.
+
 ### D5. IAM database login with client-enforced TLS
 
 - **IAM login.** Each new pool connection gets a fresh token from `@aws-sdk/rds-signer`, using the

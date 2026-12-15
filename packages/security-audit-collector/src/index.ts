@@ -46,7 +46,12 @@ export type {
   ValidateFunction,
 } from "./ingress.js";
 export type { Acknowledgment } from "./deduplication.js";
-export { RETENTION_MILLISECONDS, StorageConfigurationError } from "./storage.js";
+export {
+  RETENTION_MILLISECONDS,
+  StorageConfigurationError,
+  isStorageScope,
+  isStoredRetentionClass,
+} from "./storage.js";
 export type {
   DeleteExpiredResult,
   GetResult,

@@ -8,7 +8,7 @@ A contract-bound security audit event system: one canonical event contract (`con
 
 The contract is the product; the SDK is a projection of it. Two boundaries govern everything:
 
-- **Authorization boundary.** The SDK is an isolated technical candidate. Production deployment, real-user data, framework instrumentation, transports, exporters, collectors, queues, outboxes, storage, SIEM integration, analytics, detection, browser telemetry, and cryptographic audit-log chaining are all **unauthorized**. Only a transport-neutral sink interface and non-production test sinks exist. None of these may be added incidentally alongside another change — each needs its own OpenSpec change and explicit authorization. `test:scope` enforces this mechanically.
+- **Authorization boundary.** The SDK is an isolated technical candidate. Production deployment, real-user data, framework instrumentation, transports, exporters, collectors, queues, outboxes, storage, SIEM integration, analytics, detection, browser telemetry, and cryptographic audit-log chaining are all **unauthorized**, except for the bounded local PoC and live PoC scope governed by OpenSpec change `add-collector-live-poc-deployment` (#973; real traffic remains gated on the #988 go-live checklist). Only a transport-neutral sink interface and non-production test sinks exist elsewhere. None of these may be added incidentally alongside another change — each needs its own OpenSpec change and explicit authorization. `test:scope` enforces this mechanically.
 - **Canonical boundary.** Bloodtrail is canonical. OCSF 1.8.0 is export-only, OpenTelemetry 1.59.0 / SemConv 1.43.0 are transport-only, CloudEvents 1.0.2 is optional-envelope-only. No external standard may redefine event identity, actor, tenancy, resource ownership, authorization decision, outcome, delivery class, or schema version.
 
 ## Workspaces and commands
@@ -19,14 +19,18 @@ The contract is the product; the SDK is a projection of it. Two boundaries gover
 |---|---|---|
 | `packages/security-audit-sdk-core/` | `>=24 <25 \|\| >=26 <27` | the platform-neutral SDK core (`@bloodtrail/security-audit-sdk-core`, private, `UNLICENSED`, never published) |
 | `packages/security-audit-sdk-node/` | `>=24 <25 \|\| >=26 <27` | the Node binding and delivery primitives; public API frozen (#111), widened only through a governed change |
-| `packages/security-audit-collector/` | `>=24 <25 \|\| >=26 <27` | the synthetic collector ingress; acceptance is admission only, no storage |
+| `packages/client-evidence-browser/` | `>=24 <25 \|\| >=26 <27` | non-production browser evidence collection (#117, #124) |
+| `packages/security-audit-collector/` | `>=24 <25 \|\| >=26 <27` | the collector library; asynchronous storage port with `SqliteStorage` as its single embedded backend |
+| `packages/security-audit-collector-server/` | `>=24 <25 \|\| >=26 <27` | the deployable collector service for the #973 PoC (`PostgresStorage`, migration, and server gates) |
 | `contracts/security-audit/` | `>=26.5.0` | the canonical contract, frozen at `2.1.0` |
 | `research/browser-telemetry/` | `>=26.5.0` | isolated investigation, not shipping code |
 
-**Five workspaces, and `make` runs all five.** `.github/scripts/check-package-discovery.mjs` asserts
+**Seven workspaces, and `make` runs all seven.** `.github/scripts/check-package-discovery.mjs` asserts
 both that the declared package list matches what is on disk and that every covering `make` target
 actually invokes each one — added after `make` reported green across "all four workspaces" while
-never running the collector (#412).
+never running the collector (#412). Bare `make` skips the server's PostgreSQL suites with a `"NOT run"`
+notice when `COLLECTOR_TEST_PG_URL` is unset; `make governance-gates` starts a throwaway `postgres:17`
+container when `COLLECTOR_TEST_PG_URL` is unset and runs them.
 
 ```bash
 # Fast product development loop (~45s local) — use during active development
@@ -34,7 +38,9 @@ make                                                            # Bare invocatio
 # or via direct workspace commands:
 npm run test:matrix --prefix packages/security-audit-sdk-core  # SDK core product loop (~25s local)
 npm run validate --prefix packages/security-audit-sdk-node     # Node binding: typecheck, build, tests, scope, exports, deps, package (~12s local)
+npm run validate --prefix packages/client-evidence-browser     # Browser evidence: typecheck, build, tests, scope, deps, package
 npm run validate --prefix packages/security-audit-collector    # Collector: generated-artifact drift, tests, scope, deps, package (~13s local)
+npm run validate --prefix packages/security-audit-collector-server  # Collector server: typecheck, build, tests, scope, deps, package (PostgreSQL suites read COLLECTOR_TEST_PG_URL)
 npm run validate --prefix contracts/security-audit             # Contract validation (~1s local)
 npm run lint --prefix research/browser-telemetry && npm test --prefix research/browser-telemetry  # Research harness (~3s local)
 
@@ -44,7 +50,9 @@ make governance-gates                                           # Runs full vali
 # sdk-core validate (~12-20min on its own): 94-95% of it is test:verification (governance gate mutation testing, proving gates fail closed, not product test assertions)
 npm run validate --prefix packages/security-audit-sdk-core
 npm run validate --prefix packages/security-audit-sdk-node
+npm run validate --prefix packages/client-evidence-browser
 npm run validate --prefix packages/security-audit-collector
+npm run validate --prefix packages/security-audit-collector-server
 npm run validate --prefix contracts/security-audit
 
 # Matrix-safe subset (no git/package/coherence gates) — also used when running across Node majors

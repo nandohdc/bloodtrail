@@ -129,7 +129,7 @@
   `AsyncIterable<Uint8Array>` stream usage and its limits with an `IncomingMessage` example, and
   `packages/security-audit-collector/CONTEXT.md` adds **Live PoC** and **Local PoC**; all three TypeScript
   examples in `README.md` type-check (`tsc --noEmit --strict`) against the built package.
-- [ ] 2.5 Scaffold `packages/security-audit-collector-server`: a private, UNLICENSED, standalone `package.json` with
+- [x] 2.5 Scaffold `packages/security-audit-collector-server`: a private, UNLICENSED, standalone `package.json` with
   the collector library by `file:` reference, `pg` and `@aws-sdk/rds-signer`, plus its dependency and scope gates.
   Give it the mandatory check set:
   - build, typecheck and runtime tests;
@@ -146,17 +146,48 @@
   - the mutation control fails the dependency and scope gates on its plants;
   - the packed install passes;
   - the coverage thresholds are enforced.
-- [ ] 2.6 Extract the storage-port conformance suite so it runs against both `SqliteStorage` and `PostgresStorage`,
+
+  Completed in P4 (#979, commits `ab9f046`, `41ae84e`, `365d2af`, `754d575`, `b8aa157`, `4e9c740`): private
+  `UNLICENSED` workspace `packages/security-audit-collector-server` depending on
+  `@bloodtrail/security-audit-collector` (`file:`), `pg` (`8.23.1`), and `@aws-sdk/rds-signer` (`3.1175.0`),
+  registered in `DECLARED_PACKAGES` (7th workspace), `Makefile`, `.github/workflows/ci.yml` (`postgres:17`
+  service in `sdk` and `coverage`, plus `sonar`), `sonar-project.properties`, and `RELEASING.md`. `npm audit
+  --omit=dev` and `--audit-level=low` report `0` vulnerabilities; `check-package-discovery.mjs` and
+  `.github/scripts/*.test.mjs` (192/192) pass; AST-based gate mutation controls `G0`–`G10` pass (dynamic
+  `import()`, `require()`, non-literal specifiers, `getBuiltinModule` loader properties, lexical-scope
+  `LANGUAGE_GLOBALS`/`APPROVED_HOST_GLOBALS` allowlist blocking computed-property, `Reflect`, and `global`
+  evasion, plus `G6` storage-token restriction); packed production-only install passes; `test:coverage` passes
+  (`97.57%` lines >= 90%, `87.91%` branches >= 80%, `95.24%` funcs).
+- [x] 2.6 Extract the storage-port conformance suite so it runs against both `SqliteStorage` and `PostgresStorage`,
   and implement `PostgresStorage` with the design D4 schema and result mapping. Verify that the suite passes against
   a `postgres` service container in CI, and that a severed-connection test reports `indeterminate`. Create the
   migrator and writer roles in the migration (design D4), and verify that the writer is refused `CREATE`,
   `DROP`, `DELETE` and `TRUNCATE`, and that a planted `DELETE` grant makes that test fail.
+
+  Completed in P4 (#979, commits `ab9f046`, `365d2af`, `8fb1e57`, `b8aa157`, `4e9c740`): `PostgresStorage`
+  (`src/postgres-storage.ts`) and `migrate()` (`src/migrate.ts`) create `audit_records` (no secondary index),
+  `collector_migrator`, and `collector_writer` (`SELECT`, `INSERT` only, revoking `CREATE` on `public` schema,
+  `TEMP`/`CREATE` on the database, and stray table grants on every run, then verifying via
+  `has_database_privilege` and `has_schema_privilege` before committing so non-owner `REVOKE` warnings fail
+  closed), with explicit `pg.Pool` connection, query, and keepalive timeouts (`5_000` ms defaults) and
+  SQLSTATE `40003` (`statement_completion_unknown`) mapped to `indeterminate`. Shared conformance suite
+  `C1`–`C10` passes against both `SqliteStorage` (`:memory:`) and `PostgresStorage` (`postgres:17`), plus
+  PostgreSQL-only `C11` (severed connection -> `indeterminate`), `C12` (refused login -> `failed`), `C13`
+  (connect/query timeouts), and `C14` (`40003` -> `indeterminate`), and role suite `D1`–`D7` (refused
+  `CREATE` tables/views/functions including `pg_temp`, `DROP`, `DELETE`, `TRUNCATE`, planted `DELETE` grant
+  caught by `D2`, `StoragePort`-only verification in `D4`, and fail-closed verification on non-owner DBs in
+  `D7`), 42/42 passing on `postgres:17`.
 - [ ] 2.7 Add the database connection layer: IAM tokens through `@aws-sdk/rds-signer` with connection lifetime under
   15 minutes, `verify-full` TLS against the bundled RDS CA, and the `COLLECTOR_DB_MODE=local` switch. Verify with
   tests that an untrusted certificate is refused, that a token is requested once per new connection, and that
   startup refuses local mode together with `COLLECTOR_ENV=live`.
-- [ ] 2.8 Update `CLAUDE.md`, `AGENTS.md`, `.hermes.md`, `README.md` and `SECURITY.md` wherever they state the workspace count, the
+- [x] 2.8 Update `CLAUDE.md`, `AGENTS.md`, `.hermes.md`, `README.md` and `SECURITY.md` wherever they state the workspace count, the
   collector's storage boundary, or that no real-user data is processed. Verify that `test:coherence` and the package-discovery check both pass.
+
+  Completed in P4 (#979): updated `CLAUDE.md`, `AGENTS.md`, `.hermes.md`, `README.md`, `SECURITY.md`, and
+  `CONTEXT-MAP.md` for the seven declared workspaces and the bounded `#973` (`add-collector-live-poc-deployment`)
+  PoC scope (with real traffic gated on `#988`), verified by `test:coherence`, `check-package-discovery.mjs`,
+  and `check-contract-version-currency.mjs`.
 
 ## 3. Slice 2: HTTP endpoint and API-key authenticator
 

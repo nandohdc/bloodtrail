@@ -39,6 +39,15 @@ jobs:
   sdk:
     name: sdk
     runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=10
     defaults:
       run:
         working-directory: packages/security-audit-sdk-core
@@ -57,6 +66,7 @@ jobs:
             packages/security-audit-sdk-node/package-lock.json
             packages/client-evidence-browser/package-lock.json
             packages/security-audit-collector/package-lock.json
+            packages/security-audit-collector-server/package-lock.json
 
       - name: Runner shape diagnostics
         run: |
@@ -113,6 +123,20 @@ jobs:
         run: node ../../.github/scripts/npm-audit-retry.mjs --audit-level=low
         working-directory: packages/security-audit-collector
 
+      - name: Install collector-server dependencies
+        run: npm ci
+        working-directory: packages/security-audit-collector-server
+
+      - name: Validate collector-server on Node 26.5.0
+        run: npm run validate
+        working-directory: packages/security-audit-collector-server
+        env:
+          COLLECTOR_TEST_PG_URL: postgres://postgres@127.0.0.1:5432/postgres
+
+      - name: Audit collector-server
+        run: node ../../.github/scripts/npm-audit-retry.mjs --audit-level=low
+        working-directory: packages/security-audit-collector-server
+
       # Node 24.2.0 compatibility leg: runs matrix-safe product test loop under Node 24.2.0
       - name: Setup Node 24.2.0
         uses: actions/setup-node@v7
@@ -124,6 +148,7 @@ jobs:
             packages/security-audit-sdk-node/package-lock.json
             packages/client-evidence-browser/package-lock.json
             packages/security-audit-collector/package-lock.json
+            packages/security-audit-collector-server/package-lock.json
 
       - name: Run matrix-safe product loop on Node 24.2.0
         run: npm run test:matrix
@@ -139,6 +164,12 @@ jobs:
       - name: Run test on Node 24.2.0 (collector)
         run: npm run test
         working-directory: packages/security-audit-collector
+
+      - name: Run test on Node 24.2.0 (collector-server)
+        run: npm run test
+        working-directory: packages/security-audit-collector-server
+        env:
+          COLLECTOR_TEST_PG_URL: postgres://postgres@127.0.0.1:5432/postgres
 
   # contracts/security-audit — the canonical contract.
   contract:
@@ -255,6 +286,15 @@ jobs:
     runs-on: ${{ vars.RUNNER_LABEL || 'ubuntu-latest' }}
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: --health-cmd="pg_isready -U postgres" --health-interval=5s --health-timeout=5s --health-retries=10
     steps:
       - uses: actions/checkout@v7
 
@@ -267,6 +307,7 @@ jobs:
             packages/security-audit-sdk-node/package-lock.json
             packages/client-evidence-browser/package-lock.json
             packages/security-audit-collector/package-lock.json
+            packages/security-audit-collector-server/package-lock.json
             research/browser-telemetry/package-lock.json
 
       - run: npm ci
@@ -288,6 +329,13 @@ jobs:
         working-directory: packages/security-audit-collector
       - run: npm run test:coverage
         working-directory: packages/security-audit-collector
+
+      - run: npm ci
+        working-directory: packages/security-audit-collector-server
+      - run: npm run test:coverage
+        working-directory: packages/security-audit-collector-server
+        env:
+          COLLECTOR_TEST_PG_URL: postgres://postgres@127.0.0.1:5432/postgres
 
       - run: npm ci
         working-directory: research/browser-telemetry
@@ -325,6 +373,7 @@ jobs:
             packages/security-audit-sdk-node/coverage/lcov.info
             packages/client-evidence-browser/coverage/lcov.info
             packages/security-audit-collector/coverage/lcov.info
+            packages/security-audit-collector-server/coverage/lcov.info
             research/browser-telemetry/coverage/lcov.info
           if-no-files-found: error
           overwrite: true
@@ -343,6 +392,7 @@ jobs:
             packages/security-audit-sdk-node/coverage/lcov.info
             packages/client-evidence-browser/coverage/lcov.info
             packages/security-audit-collector/coverage/lcov.info
+            packages/security-audit-collector-server/coverage/lcov.info
             research/browser-telemetry/coverage/lcov.info
           if-no-files-found: error
           overwrite: true
@@ -354,8 +404,8 @@ jobs:
         uses: codecov/codecov-action@v5
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          files: packages/security-audit-sdk-core/coverage/lcov.info,packages/security-audit-sdk-node/coverage/lcov.info,packages/client-evidence-browser/coverage/lcov.info,packages/security-audit-collector/coverage/lcov.info,research/browser-telemetry/coverage/lcov.info
-          flags: sdk,sdk-node,client-evidence-browser,collector,research
+          files: packages/security-audit-sdk-core/coverage/lcov.info,packages/security-audit-sdk-node/coverage/lcov.info,packages/client-evidence-browser/coverage/lcov.info,packages/security-audit-collector/coverage/lcov.info,packages/security-audit-collector-server/coverage/lcov.info,research/browser-telemetry/coverage/lcov.info
+          flags: sdk,sdk-node,client-evidence-browser,collector,collector-server,research
           fail_ci_if_error: false
 
       - name: Upload test results to Codecov
@@ -364,8 +414,8 @@ jobs:
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
           report_type: test_results
-          files: packages/security-audit-sdk-core/coverage/junit.xml,packages/security-audit-sdk-node/coverage/junit.xml,packages/client-evidence-browser/coverage/junit.xml,packages/security-audit-collector/coverage/junit.xml,research/browser-telemetry/coverage/junit.xml
-          flags: sdk,sdk-node,client-evidence-browser,collector,research
+          files: packages/security-audit-sdk-core/coverage/junit.xml,packages/security-audit-sdk-node/coverage/junit.xml,packages/client-evidence-browser/coverage/junit.xml,packages/security-audit-collector/coverage/junit.xml,packages/security-audit-collector-server/coverage/junit.xml,research/browser-telemetry/coverage/junit.xml
+          flags: sdk,sdk-node,client-evidence-browser,collector,collector-server,research
           disable_search: true
           fail_ci_if_error: false
 
@@ -447,6 +497,14 @@ jobs:
 
       - name: Install client-evidence-browser dependencies for type-aware analysis
         working-directory: packages/client-evidence-browser
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install collector dependencies for type-aware analysis
+        working-directory: packages/security-audit-collector
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Install collector-server dependencies for type-aware analysis
+        working-directory: packages/security-audit-collector-server
         run: npm ci --ignore-scripts --no-audit --no-fund
 
       # The analyser jars and the provisioned JRE land here. Caching them keeps
