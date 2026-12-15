@@ -23,13 +23,23 @@
   assessment phase passed, and the commit added nine files, all in this change's directory; both checks and `--strict`
   also pass on the Antigravity follow-up commit and after rebasing to `e593498` and addressing Round-1 review findings
   (`docs(openspec): address S1 round-1 review findings and rebase to e593498 (#1004)`).
-- [ ] 1.3 The owner merges the proposal PR as a merge commit. Record the proposal commit and the merge commit here.
+- [x] 1.3 The owner merges the proposal PR as a merge commit. Record the proposal commit and the merge commit here.
+  Merged PR [#1016](https://github.com/nandohdc/bloodtrail/pull/1016) at `2026-12-15T18:03:40Z` (head proposal commit
+  `6e5eb1cea15539339c6baa9c712944457daa9f33`, merge commit `f54a05cf17653a2dfd3d21a53709d7915243dae4` on `origin/main`).
 
 ## 2. Tests at the governance-checker seam, red first
 
 Every test in this group builds a disposable repository, runs a governance checker or the mutation runner against
 it, and asserts only diagnostic identifiers and the exit status. Commit the tests before any checker, schema or
 policy change. Run them against the unchanged checkers, and record here which ones fail and with what.
+
+Red run before any implementation change (`node --test openspec/tests/design-pattern-governance/owner-decision-quote.test.mjs` against `f54a05cf17653a2dfd3d21a53709d7915243dae4`): all `13/13` tests across `6` suites failed (`exit 1`):
+- `2.1`: `discoverAuthorizations` rejected unsigned `owner_decision` with `policy-schema-required` (`ssh_signing_keys`) + `invalid-signature` rather than accepting valid entries or emitting `owner-decision-missing` / `owner-decision-quote-invalid` / `owner-decision-shape` / `owner-decision-link-invalid`; `check-governance-history.mjs` rejected unsigned `ownerDecision` with `[governance-record-shape] signed must be a boolean, found nothing` instead of validating `ownerDecision`.
+- `2.2`: unsigned sequential chain and unsigned `ssh_signing_keys`-free registry bootstrap failed `policy-schema-required`, `invalid-signature`, `authority-registry-bootstrap-signature-invalid`, and `authority-registry-bootstrap-binding-invalid`.
+- `2.3`: unchanged/relocated legacy auth failed `invalid-signature`; copied/edited/new auth failed `invalid-signature` instead of `owner-decision-missing`; new `signed: true` and edited legacy `governanceRecords[]` passed `check-governance-history.mjs` instead of failing `[owner-decision-missing]`.
+- `2.4`: unsigned `ownerDecision` record followed by a normative commit exited `0` (failed open) instead of failing `signed-review-stale`.
+- `2.5`: `check-governance-history.mjs` failed `[governance-record-shape]`; `path-widening` failed `path-class-widening-acknowledgement-invalid` (`must sit on the signed governance record`); `contract-reuse` failed `cra-exemption-unauthorized` (`not a signed record`); `model.mjs` failed `invalid-signature` and `review-binding-authority-invalid`.
+- `2.7`: offline non-existent-comment checks exited `1` on unsigned fixtures (`invalid-signature`, `governance-record-shape`).
 
 - [ ] 2.1 Owner-decision shape (D1). For an operation authorization and for a `governanceRecords[]` entry, each of
   these fails closed with its diagnostic, and a well-formed `typed` entry and a well-formed `selected` entry each
