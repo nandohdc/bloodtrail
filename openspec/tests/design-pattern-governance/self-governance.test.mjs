@@ -429,10 +429,10 @@ describe("R14 path-class widening is rejected without an exactly-bound acknowled
   }
 
   const SAMPLE_OWNER_DECISION = {
-    quote: "All signature checks (Recommended)",
+    quote: "Synthetic selected option (fixture)",
     kind: "selected",
-    question: "Scope of the signature removal",
-    link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+    question: "Synthetic question",
+    link: "https://github.com/nandohdc/bloodtrail/issues/1#issuecomment-100001",
   };
 
   function signRecord(repository, baseline, technical, build) {

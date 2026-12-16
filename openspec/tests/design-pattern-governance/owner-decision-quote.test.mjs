@@ -35,10 +35,10 @@ const GIT_CFG = Object.freeze([
   "-c", "gc.auto=0",
 ]);
 
-const VALID_LINK = "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726";
-const VALID_PR_LINK = "https://github.com/nandohdc/bloodtrail/pull/1016#issuecomment-7742289827";
+const VALID_LINK = "https://github.com/nandohdc/bloodtrail/issues/1#issuecomment-100001";
+const VALID_PR_LINK = "https://github.com/nandohdc/bloodtrail/pull/2#issuecomment-100002";
 const OFFLINE_NONEXISTENT_LINK = "https://github.com/nandohdc/bloodtrail/issues/999999#issuecomment-999999999";
-const SESSION_ID = "fbc06a8f-dff5-40e6-b365-2567f93ccc26";
+const SESSION_ID = "00000000-0000-4000-8000-000000000001";
 const OWNER_NAME = "Fernando Homem da Costa (nandohdc)";
 const GOVERNANCE_RECORD_PATH = "packages/security-audit-sdk-core/verification-lifecycle.json";
 const DP_POLICY_PATH = "openspec/governance/design-pattern-policy.json";
@@ -83,15 +83,15 @@ function commitAll(root, message) {
   return gitRun(root, ["rev-parse", "HEAD"]);
 }
 
-function typedDecision(quote = "All signature checks (Recommended)", link = VALID_LINK) {
+function typedDecision(quote = "Synthetic typed owner decision for fixture", link = VALID_LINK) {
   return { quote, kind: "typed", link };
 }
 
 function selectedDecision(link = VALID_PR_LINK) {
   return {
-    quote: "All signature checks (Recommended)",
+    quote: "Synthetic selected option (fixture)",
     kind: "selected",
-    question: "Scope of the signature removal",
+    question: "Synthetic question",
     link,
     session: SESSION_ID,
   };
@@ -256,7 +256,9 @@ function createGovHistoryRepo(options = {}) {
     const dpPolicy = readJson(root, DP_POLICY_PATH);
     dpPolicy.owner_decision_rule = { legacy_baseline_commit: recordCommit };
     writeJson(root, DP_POLICY_PATH, dpPolicy);
-    commitAll(root, "chore: pin legacy baseline commit");
+    const pinCommit = commitAll(root, "chore: pin legacy baseline commit");
+    gitRun(root, ["update-ref", "refs/remotes/origin/main", pinCommit]);
+    return { root, technical, recordCommit, pinCommit };
   }
   return { root, technical, recordCommit };
 }
@@ -473,7 +475,7 @@ describe("Task 2.2 no signature and unsigned registry bootstrap (D5)", () => {
     writeJson(root, predPath, buildAuthRecord({ root, policy, base, proposal, extra: {
       id: "auth-pred",
       scopePaths: ["openspec/governance/"],
-      ownerDecision: typedDecision("Remove the requirement"),
+      ownerDecision: typedDecision("Synthetic typed decision for predecessor"),
     } }));
     const cA = commitAll(root, "unsigned predecessor");
     const predBytes = readFileSync(resolve(root, predPath));
@@ -537,6 +539,52 @@ describe("Task 2.2 no signature and unsigned registry bootstrap (D5)", () => {
     const registry = loadTrustedAuthorityRegistry(root, basePolicy, null);
     assert.deepEqual(registry.diagnostics, []);
   });
+
+  it("retains principal-and-role check on SIGNED_MARKDOWN_BOOTSTRAP and fails closed if non-legacy", () => {
+    const { root, policy, base } = createNpRepo();
+    const changeRel = `openspec/changes/${policy.change_id}`;
+    const bootPath = `${changeRel}/bootstrap-auth.md`;
+    writeFile(root, bootPath, "# Bootstrap Authorization\n");
+    const intro = commitAll(root, "add markdown bootstrap authorization");
+    const indexRel = `${changeRel}/${policy.repository_evidence.authorization_index_file}`;
+    writeJson(root, indexRel, {
+      change_id: policy.change_id,
+      records: [{
+        id: "md-unregistered",
+        path: bootPath,
+        object: gitRun(root, ["rev-parse", `${intro}:${bootPath}`]),
+        introducing_commit: intro,
+        operation: "IMPLEMENT",
+        status: "CURRENT",
+        record_format: "SIGNED_MARKDOWN_BOOTSTRAP",
+        principal_id: "unknown-principal",
+        authority_role: "PROJECT_OWNER",
+      }],
+    });
+    commitAll(root, "index unregistered markdown bootstrap");
+    const badPrincipal = discoverAuthorizations(resolve(root, changeRel), root, policy, { operation: "IMPLEMENT", baseCommit: base });
+    assert.equal(badPrincipal.current, null);
+    assert.ok(badPrincipal.diagnostics.some((d) => d.code === "authorization-authority-invalid" && d.path === bootPath));
+
+    writeJson(root, indexRel, {
+      change_id: policy.change_id,
+      records: [{
+        id: "md-non-legacy",
+        path: bootPath,
+        object: gitRun(root, ["rev-parse", `${intro}:${bootPath}`]),
+        introducing_commit: intro,
+        operation: "IMPLEMENT",
+        status: "CURRENT",
+        record_format: "SIGNED_MARKDOWN_BOOTSTRAP",
+        principal_id: "fixture-owner",
+        authority_role: "PROJECT_OWNER",
+      }],
+    });
+    commitAll(root, "index non-legacy owner markdown bootstrap");
+    const nonLegacy = discoverAuthorizations(resolve(root, changeRel), root, policy, { operation: "IMPLEMENT", baseCommit: base });
+    assert.equal(nonLegacy.current, null);
+    assert.ok(nonLegacy.diagnostics.some((d) => d.code === "owner-decision-missing" && d.path === bootPath));
+  });
 });
 
 describe("Task 2.3 / NC-OD-003 legacy baseline and copy-to-new-path rejection (D4)", () => {
@@ -547,11 +595,11 @@ describe("Task 2.3 / NC-OD-003 legacy baseline and copy-to-new-path rejection (D
     const legacyPath = `${changeRel}/authorizations/legacy.json`;
     const authObj = buildAuthRecord({ root, policy, base: proposal.commit, proposal, extra: { id: "auth-legacy" } });
     writeJson(root, legacyPath, authObj);
-    const baselineCommit = commitAll(root, "legacy baseline auth commit");
+    const legacyCommit = commitAll(root, "legacy baseline auth commit");
     const dpPolicy = readJson(root, DP_POLICY_PATH);
-    dpPolicy.owner_decision_rule = { legacy_baseline_commit: baselineCommit };
+    dpPolicy.owner_decision_rule = { legacy_baseline_commit: legacyCommit };
     writeJson(root, DP_POLICY_PATH, dpPolicy);
-    commitAll(root, "pin legacy baseline");
+    const baselineCommit = commitAll(root, "pin legacy baseline on protected base");
 
     let targetPath = legacyPath;
     if (relocateToArchive) {
@@ -783,7 +831,7 @@ describe("Task 2.5 / NC-OD-005..008 declared checks (D1, D3, D4, D5)", () => {
       const authPath = `${changeRel}/authorizations/implement.json`;
       writeJson(root, authPath, buildAuthRecord({ root, policy, base, proposal, extra: {
         scopePaths: [`${changeRel}/**`],
-        ownerDecision: typedDecision("Remove the requirement"),
+        ownerDecision: typedDecision("Synthetic typed review decision"),
       } }));
       commitAll(root, "unsigned apply auth");
       const edges = [
@@ -823,7 +871,7 @@ describe("Task 2.5 / NC-OD-005..008 declared checks (D1, D3, D4, D5)", () => {
       return { root, policy, base };
     }
 
-    const okRepo = buildReviewRepo({ owner_decision: typedDecision("Remove the requirement", OFFLINE_NONEXISTENT_LINK) });
+    const okRepo = buildReviewRepo({ owner_decision: typedDecision("Synthetic typed review decision", OFFLINE_NONEXISTENT_LINK) });
     const passRes = inspectRepository(okRepo.root, okRepo.policy, { stage: "merge", baseCommit: okRepo.base });
     assert.deepEqual(passRes.diagnostics, []);
 
@@ -858,5 +906,62 @@ describe("Task 2.7 offline non-existent comment URL and non-proof wording (D2)",
     const ghRes = runGovHistoryChecker(gh.root);
     assert.equal(ghRes.status, 0, `${ghRes.stdout}\n${ghRes.stderr}`);
     assertNoQuoteMatchClaim(`${ghRes.stdout}\n${ghRes.stderr}`);
+  });
+});
+
+describe("NC-OD-009 protected-base legacy pin prevents self-exemption", () => {
+  it("NC-OD-009 rejects re-pinning legacy_baseline_commit to a candidate commit across all checkers", () => {
+    const { root, policy } = createNpRepo();
+    const changeRel = `openspec/changes/${policy.change_id}`;
+    const proposal = commitProposal(root, changeRel);
+    const legitPath = `${changeRel}/authorizations/base-legacy.json`;
+    writeJson(root, legitPath, buildAuthRecord({ root, policy, base: proposal.commit, proposal, extra: { id: "auth-base" } }));
+    const legitCommit = commitAll(root, "baseline auth");
+    const dpPolicy = readJson(root, DP_POLICY_PATH);
+    dpPolicy.owner_decision_rule = { legacy_baseline_commit: legitCommit };
+    writeJson(root, DP_POLICY_PATH, dpPolicy);
+    const protectedBase = commitAll(root, "pin baseline on main");
+
+    const forgedPath = `${changeRel}/authorizations/forged.json`;
+    writeJson(root, forgedPath, buildAuthRecord({ root, policy, base: proposal.commit, proposal, extra: { id: "auth-forged" } }));
+    const forgedCommit = commitAll(root, "add unquoted authorization");
+    dpPolicy.owner_decision_rule = { legacy_baseline_commit: forgedCommit };
+    writeJson(root, DP_POLICY_PATH, dpPolicy);
+    commitAll(root, "attempt to repin legacy_baseline_commit to candidate commit");
+
+    const authRes = discoverAuthorizations(resolve(root, changeRel), root, policy, {
+      operation: "IMPLEMENT",
+      baseCommit: protectedBase,
+    });
+    assert.equal(authRes.current, null);
+    assert.ok(authRes.diagnostics.some((d) => d.code === "legacy-baseline-tampered"));
+    assert.ok(authRes.diagnostics.some((d) => d.code === "owner-decision-missing" && d.path === forgedPath));
+
+    const gh = createGovHistoryRepo({ ownerDecision: undefined, legacy: true });
+    gitRun(gh.root, ["update-ref", "-d", "refs/remotes/origin/main"]);
+    const manifest = readJson(gh.root, GOVERNANCE_RECORD_PATH);
+    manifest.governanceRecords.push({ ...manifest.governanceRecords[0], change: "forged-candidate-record" });
+    writeJson(gh.root, GOVERNANCE_RECORD_PATH, manifest);
+    const commitA = commitAll(gh.root, "commit A adds unquoted record");
+    assert.notEqual(runGovHistoryChecker(gh.root).status, 0);
+
+    const ghPolicy = readJson(gh.root, DP_POLICY_PATH);
+    ghPolicy.owner_decision_rule = { legacy_baseline_commit: commitA };
+    writeJson(gh.root, DP_POLICY_PATH, ghPolicy);
+    commitAll(gh.root, "commit B attempts to repin legacy_baseline_commit to commit A");
+    const repinGhRes = runGovHistoryChecker(gh.root);
+    assert.notEqual(repinGhRes.status, 0);
+    assert.match(repinGhRes.stderr, /\[legacy-baseline-tampered\]/);
+    assert.match(repinGhRes.stderr, /\[owner-decision-missing\]/);
+
+    const cra = createCraRepo({ ownerDecision: undefined });
+    const craPolicy = readJson(cra.root, DP_POLICY_PATH);
+    const signedHead = gitRun(cra.root, ["rev-parse", "HEAD"]);
+    craPolicy.owner_decision_rule = { legacy_baseline_commit: signedHead };
+    writeJson(cra.root, DP_POLICY_PATH, craPolicy);
+    commitAll(cra.root, "attempt CRA exemption repin to candidate commit");
+    const craRepinRes = runCraCli(cra.root, cra.change, cra.baseline);
+    assert.notEqual(craRepinRes.status, 0);
+    assert.match(craRepinRes.stderr, /cra-exemption-unauthorized/);
   });
 });

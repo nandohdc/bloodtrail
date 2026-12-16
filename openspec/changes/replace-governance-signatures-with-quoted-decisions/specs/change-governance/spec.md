@@ -54,18 +54,24 @@ authorization SHALL NOT attribute to the owner any decision beyond the quoted wo
 ### Requirement: Records that predate the quote rule stay byte-identical and valid
 
 Governance records and operation authorizations that exist on the protected mainline at the pinned legacy
-baseline commit SHALL NOT be rewritten to add a quote or to remove their signed fields. A record that matches the
-legacy baseline SHALL be accepted without an owner-decision entry (`ownerDecision` or `owner_decision`), and its
-`signed`, `reviewer.signedAt`, principal and key fields SHALL be read as historical data only. Legacy identity SHALL be
-defined by content:
-- for an operation authorization, path-independent blob equality against the set of authorization-record blobs present
-  at the legacy baseline (so byte-identical archive relocation under `openspec/changes/archive/` preserves legacy
-  status);
+baseline commit SHALL NOT be rewritten to add a quote or to remove their signed fields. The pinned legacy baseline
+commit SHALL be read from the protected base (and SHALL resolve as an ancestor of that protected base); any
+candidate edit to `owner_decision_rule` away from the protected base or non-ancestor pin during bootstrap SHALL fail
+closed without exempting candidate records. A record that matches the legacy baseline SHALL be accepted without an
+owner-decision entry (`ownerDecision` or `owner_decision`), and its `signed`, `reviewer.signedAt`, principal and key
+fields SHALL be read as historical data only, except that `SCHEMA_JSON` and `SIGNED_MARKDOWN_BOOTSTRAP` authorizations
+SHALL continue to enforce registered principal and role authority (`authorization-authority-invalid`). Legacy identity
+SHALL be defined by content and baseline path:
+- for an operation authorization, exact blob equality at the same path at the pinned legacy baseline commit, or, when
+  the record sits under `openspec/changes/archive/<YYYY-MM-DD>-<change-id>/<relpath>`, exact blob equality at
+  `openspec/changes/<change-id>/<relpath>` at the pinned legacy baseline commit; a byte-identical copy placed at any
+  other path is NOT legacy;
+- for a normative-precedence review binding, exact blob equality at the same path at the pinned legacy baseline commit;
 - for a `verification-lifecycle.json` `governanceRecords[]` entry, exact canonical-JSON equality with an entry present
-  in `verification-lifecycle.json` at the legacy baseline.
+  in `verification-lifecycle.json` at the legacy baseline commit.
 
-Any record absent from the legacy baseline, or whose bytes differ from it, SHALL be judged under the quote-and-link
-requirement. A signature SHALL NOT be verified and SHALL NOT be required for any record.
+Any record absent from the legacy baseline under these rules, or whose bytes differ from it, SHALL be judged under the
+quote-and-link requirement. A signature SHALL NOT be verified and SHALL NOT be required for any record.
 
 #### Scenario: Legacy signed record is unchanged
 - **WHEN** a signed governance record or authorization matches the legacy baseline under its content-identity rule
@@ -73,14 +79,25 @@ requirement. A signature SHALL NOT be verified and SHALL NOT be required for any
   verified
 
 #### Scenario: Legacy authorization record is relocated to archive
-- **WHEN** an authorization record whose blob existed at the legacy baseline is relocated byte-identically under
-  `openspec/changes/archive/`
+- **WHEN** an authorization or bootstrap record at `openspec/changes/<change-id>/<relpath>` at the pinned legacy
+  baseline commit is relocated byte-identically to `openspec/changes/archive/<YYYY-MM-DD>-<change-id>/<relpath>`
 - **THEN** it remains accepted as a legacy record without `owner_decision` and no signature is verified
+
+#### Scenario: Legacy authorization bytes copied to a new path
+- **WHEN** a byte-identical copy of an authorization present at the legacy baseline is placed at a different path or
+  change directory that is not its exact archive relocation
+- **THEN** it is judged as a new record and fails closed with `owner-decision-missing`
 
 #### Scenario: Legacy record is edited
 - **WHEN** a record present at the legacy baseline changes any byte
 - **THEN** it is judged as a new record and fails closed unless it carries a valid owner-decision entry (`ownerDecision`
   or `owner_decision`)
+
+#### Scenario: Candidate re-pins the legacy baseline
+- **WHEN** a candidate branch changes `owner_decision_rule.legacy_baseline_commit` away from the protected base or pins
+  a commit that is not an ancestor of the protected base
+- **THEN** governance verification fails closed (`legacy-baseline-tampered` or `legacy-baseline-invalid`) and any new
+  unsigned or unquoted record introduced in the candidate fails closed with `owner-decision-missing`
 
 #### Scenario: New record claims to be signed
 - **WHEN** a record absent from the legacy baseline carries `signed: true` and no owner-decision entry

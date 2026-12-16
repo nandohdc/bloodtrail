@@ -20,11 +20,12 @@ import {
 } from "./sequential-authorization.mjs";
 
 const LEGACY_RECORD_FORMATS = Object.freeze(["LEGACY_MARKDOWN", "SIGNED_MARKDOWN_BOOTSTRAP"]);
+const AUTHORIZED_RECORD_FORMATS = Object.freeze(["SIGNED_MARKDOWN_BOOTSTRAP", "SCHEMA_JSON"]);
 const OWNER_DECISION_KEYS = Object.freeze(["quote", "kind", "link", "question", "session"]);
 const OWNER_DECISION_KINDS = Object.freeze(["typed", "selected"]);
 const OWNER_DECISION_LINK = /^https:\/\/github\.com\/nandohdc\/bloodtrail\/(issues|pull)\/[1-9][0-9]*#issuecomment-[1-9][0-9]*$/;
 const OBJECT_ID_HEX = /^[0-9a-f]{40}$/;
-const ARCHIVED_AUTH_PATH = /^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-([^/]+)\/(authorizations\/.+)$/;
+const ARCHIVED_CHANGE_FILE_PATH = /^openspec\/changes\/archive\/\d{4}-\d{2}-\d{2}-([^/]+)\/(.+)$/;
 const DESIGN_PATTERN_POLICY_PATH = "openspec/governance/design-pattern-policy.json";
 
 function isPlainObject(value) {
@@ -103,24 +104,75 @@ export function canonicalJson(value) {
   return JSON.stringify(value);
 }
 
-/** Reads `owner_decision_rule.legacy_baseline_commit` from design-pattern-policy.json if present. */
-export function loadLegacyBaselineCommit(repoRoot, policyOverride = null) {
-  let baseline = policyOverride?.owner_decision_rule?.legacy_baseline_commit;
-  if (baseline === undefined) {
-    const path = resolve(repoRoot, DESIGN_PATTERN_POLICY_PATH);
-    if (existsSync(path)) {
-      try {
-        baseline = readJson(path)?.owner_decision_rule?.legacy_baseline_commit;
-      } catch {
-        return null;
-      }
-    }
+function readCandidateOwnerRule(repoRoot) {
+  const path = resolve(repoRoot, DESIGN_PATTERN_POLICY_PATH);
+  if (!existsSync(path)) return undefined;
+  try {
+    return readJson(path)?.owner_decision_rule;
+  } catch {
+    return null;
   }
-  return typeof baseline === "string" && OBJECT_ID_HEX.test(baseline) ? baseline : null;
+}
+
+function resolveCommitRef(repoRoot, ref) {
+  if (typeof ref !== "string" || ref.length === 0) return null;
+  return gitStdout(repoRoot, ["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+}
+
+function mergeBaseOrRef(repoRoot, refCommit) {
+  return gitStdout(repoRoot, ["merge-base", "HEAD", refCommit]) ?? refCommit;
+}
+
+function resolveFallbackLocalMain(repoRoot) {
+  const head = resolveCommitRef(repoRoot, "HEAD");
+  const localMain = resolveCommitRef(repoRoot, "refs/heads/main");
+  if (!localMain || (head && localMain === head)) return null;
+  return mergeBaseOrRef(repoRoot, localMain);
+}
+
+function resolveProtectedBaseCommit(repoRoot, baseCommit) {
+  const argBase = resolveCommitRef(repoRoot, baseCommit);
+  const originMain = resolveCommitRef(repoRoot, "refs/remotes/origin/main");
+  if (argBase && originMain && isAncestorCommit(repoRoot, argBase, originMain)) return originMain;
+  if (argBase) return argBase;
+  if (originMain) return mergeBaseOrRef(repoRoot, originMain);
+  return resolveFallbackLocalMain(repoRoot);
+}
+
+function validAncestorPin(repoRoot, pin, protectedBase) {
+  if (!protectedBase || typeof pin !== "string" || !OBJECT_ID_HEX.test(pin)) return null;
+  return isAncestorCommit(repoRoot, pin, protectedBase) ? pin : null;
+}
+
+function verifyProtectedRule(repoRoot, protectedBase, protectedRule, candidateRule) {
+  const diagnostics = canonicalJson(candidateRule) === canonicalJson(protectedRule)
+    ? []
+    : [diagnostic("legacy-baseline-tampered", DESIGN_PATTERN_POLICY_PATH, "candidate owner_decision_rule differs from the protected baseline")];
+  return { commit: validAncestorPin(repoRoot, protectedRule?.legacy_baseline_commit, protectedBase), diagnostics };
+}
+
+/**
+ * Resolves `owner_decision_rule.legacy_baseline_commit` from the protected base,
+ * failing closed on candidate edits or non-ancestor pins.
+ */
+export function loadTrustedLegacyBaseline(repoRoot, baseCommit = null) {
+  const candidateRule = readCandidateOwnerRule(repoRoot);
+  const protectedBase = resolveProtectedBaseCommit(repoRoot, baseCommit);
+  const protectedRule = protectedBase ? jsonAt(repoRoot, protectedBase, DESIGN_PATTERN_POLICY_PATH)?.owner_decision_rule : undefined;
+  if (protectedRule !== undefined) {
+    return verifyProtectedRule(repoRoot, protectedBase, protectedRule, candidateRule);
+  }
+  if (candidateRule === undefined) return { commit: null, diagnostics: [] };
+  const bootstrapPin = validAncestorPin(repoRoot, candidateRule?.legacy_baseline_commit, protectedBase);
+  if (bootstrapPin !== null) return { commit: bootstrapPin, diagnostics: [] };
+  return {
+    commit: null,
+    diagnostics: [diagnostic("legacy-baseline-invalid", DESIGN_PATTERN_POLICY_PATH, "legacy_baseline_commit must be an ancestor of the protected base")],
+  };
 }
 
 function legacyAuthBaselinePath(recordPath) {
-  const match = ARCHIVED_AUTH_PATH.exec(recordPath);
+  const match = ARCHIVED_CHANGE_FILE_PATH.exec(recordPath);
   if (match) return `openspec/changes/${match[1]}/${match[2]}`;
   return recordPath;
 }
@@ -455,7 +507,7 @@ export function evaluateAuthorizationSet(records, operation, policy, { changeId 
 }
 
 function ownerDecisionProblems(record, repoRoot, registry, { isHistoricalPredecessor = false, legacyBaseline = null } = {}) {
-  if (record.record_format !== "SCHEMA_JSON") return [];
+  if (!AUTHORIZED_RECORD_FORMATS.includes(record.record_format)) return [];
   const principal = registry.principals?.find((entry) => entry.id === record.principal_id);
   if (!principal || !principal.roles?.includes(record.authority_role)) {
     return [diagnostic("authorization-authority-invalid", record.path, record.id)];
@@ -520,7 +572,8 @@ export function discoverAuthorizations(changeDir, repoRoot, policy, { operation,
   for (const record of indexed.records) diagnostics.push(...(record.diagnostics ?? []));
   const registry = loadTrustedAuthorityRegistry(repoRoot, policy, baseCommit);
   diagnostics.push(...registry.diagnostics);
-  const legacyBaseline = loadLegacyBaselineCommit(repoRoot);
+  const legacyBaseline = loadTrustedLegacyBaseline(repoRoot, baseCommit);
+  diagnostics.push(...legacyBaseline.diagnostics);
   const predecessorIds = new Set(
     schemaRecords
       .filter((record) => record.operation === operation)
@@ -534,7 +587,7 @@ export function discoverAuthorizations(changeDir, repoRoot, policy, { operation,
     const isHistoricalPredecessor = predecessorIds.has(record.id);
     const recordDiagnostics = currentRecordDiagnostics(record, repoRoot, registry.value, {
       isHistoricalPredecessor,
-      legacyBaseline,
+      legacyBaseline: legacyBaseline.commit,
     });
     diagnostics.push(...recordDiagnostics);
     return { ...record, diagnostics: recordDiagnostics };

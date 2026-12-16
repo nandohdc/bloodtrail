@@ -66,10 +66,10 @@ function buildRecord(repository, technical, entries) {
     assuranceLimitations: ["Fixture record; not assurance."],
     reviewer: { name: "Fixture Reviewer", role: "Fixture owner" },
     ownerDecision: {
-      quote: "All signature checks (Recommended)",
+      quote: "Synthetic selected option (fixture)",
       kind: "selected",
-      question: "Scope of the signature removal",
-      link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
+      question: "Synthetic question",
+      link: "https://github.com/nandohdc/bloodtrail/issues/1#issuecomment-100001",
     },
   };
 }

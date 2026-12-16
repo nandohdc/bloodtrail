@@ -15,6 +15,7 @@ const MANIFEST_FILE = "verification-lifecycle.json";
 // The file that carries the records themselves. A reviewed path containing it
 // would alter the reviewed content.
 const RECORD_PATH = relative(repositoryRoot, resolve(packageRoot, MANIFEST_FILE)).replaceAll("\\", "/");
+const BASE_OPTION = parseBaseOption(process.argv.slice(2));
 const failures = [];
 const verified = { governed: 0, bound: 0, merges: 0, content: 0, candidateRoots: 0 };
 const records = lifecycleMetadata.governanceRecords;
@@ -310,7 +311,7 @@ function isLegacyRecord(record) {
 }
 
 function loadLegacyGovernanceRecordSet() {
-  const baseline = readLegacyBaselineCommit();
+  const baseline = resolveTrustedLegacyBaselineCommit();
   if (!baseline) return new Set();
   const baselineText = quietGit(["show", `${baseline}:${RECORD_PATH}`]);
   if (!baselineText) return new Set();
@@ -323,16 +324,99 @@ function loadLegacyGovernanceRecordSet() {
   }
 }
 
-function readLegacyBaselineCommit() {
+function parseBaseOption(args) {
+  const index = args.indexOf("--base");
+  if (index === -1 || index + 1 >= args.length) return null;
+  return args[index + 1];
+}
+
+function resolveCommitRef(ref) {
+  const out = quietGit(["rev-parse", "--verify", "--quiet", `${ref}^{commit}`]);
+  return out ? out.trim() : null;
+}
+
+function candidateBaseRefs() {
+  const ghBase = process.env.GITHUB_BASE_REF;
+  const refs = ["refs/remotes/origin/main", "refs/heads/main"];
+  return ghBase ? [`refs/remotes/origin/${ghBase}`, ...refs] : refs;
+}
+
+function isUsableBaseCandidate(ref, resolved, head) {
+  if (!resolved) return false;
+  return ref !== "refs/heads/main" || !head || resolved !== head;
+}
+
+function resolveProtectedBaseCommit() {
+  if (BASE_OPTION) return resolveCommitRef(BASE_OPTION);
+  const head = resolveCommitRef("HEAD");
+  for (const ref of candidateBaseRefs()) {
+    const resolved = resolveCommitRef(ref);
+    if (!isUsableBaseCandidate(ref, resolved, head)) continue;
+    return quietGit(["merge-base", "HEAD", resolved])?.trim() ?? resolved;
+  }
+  return null;
+}
+
+function readCandidateOwnerRule() {
   const policyPath = resolve(repositoryRoot, DP_POLICY_PATH);
-  if (!existsSync(policyPath)) return null;
+  if (!existsSync(policyPath)) return undefined;
   try {
-    const parsed = JSON.parse(readFileSync(policyPath, "utf8"));
-    const commit = parsed?.owner_decision_rule?.legacy_baseline_commit;
-    return isObjectId(commit) ? commit : null;
+    return JSON.parse(readFileSync(policyPath, "utf8"))?.owner_decision_rule;
   } catch {
     return null;
   }
+}
+
+function readOwnerRuleAtCommit(commit) {
+  const raw = quietGit(["show", `${commit}:${DP_POLICY_PATH}`]);
+  if (raw === null) return undefined;
+  try {
+    return JSON.parse(raw)?.owner_decision_rule;
+  } catch {
+    return null;
+  }
+}
+
+function findEarliestOwnerRule() {
+  const commitsText = quietGit(["log", "--reverse", "--format=%H", "HEAD", "--", DP_POLICY_PATH]);
+  if (!commitsText) return null;
+  for (const commit of commitsText.split(/\r?\n/).filter(Boolean)) {
+    const rule = readOwnerRuleAtCommit(commit);
+    if (rule !== undefined) return { anchor: resolveCommitRef("HEAD"), rule };
+  }
+  return null;
+}
+
+function validPinOnCommit(pin, anchorCommit) {
+  if (!anchorCommit || !isObjectId(pin)) return null;
+  return quietGit(["merge-base", "--is-ancestor", pin, anchorCommit]) !== null ? pin : null;
+}
+
+function findTrustedRule(protectedBase) {
+  const protectedRule = protectedBase ? readOwnerRuleAtCommit(protectedBase) : undefined;
+  if (protectedRule !== undefined) return { anchor: protectedBase, rule: protectedRule };
+  return protectedBase === null ? findEarliestOwnerRule() : null;
+}
+
+function resolveTrustedLegacyBaselineCommit() {
+  const candidateRule = readCandidateOwnerRule();
+  const protectedBase = resolveProtectedBaseCommit();
+  const trusted = findTrustedRule(protectedBase);
+  if (trusted !== null) {
+    if (canonicalJson(candidateRule) !== canonicalJson(trusted.rule)) {
+      fail("legacy-baseline-tampered", DP_POLICY_PATH, "candidate owner_decision_rule differs from the protected baseline");
+    }
+    return validPinOnCommit(trusted.rule?.legacy_baseline_commit, trusted.anchor);
+  }
+  if (candidateRule === undefined) return null;
+  const bootstrapPin = validPinOnBaseCommit(candidateRule, protectedBase);
+  if (bootstrapPin !== null) return bootstrapPin;
+  fail("legacy-baseline-invalid", DP_POLICY_PATH, "legacy_baseline_commit must resolve as an ancestor of the protected base");
+  return null;
+}
+
+function validPinOnBaseCommit(candidateRule, protectedBase) {
+  return validPinOnCommit(candidateRule?.legacy_baseline_commit, protectedBase);
 }
 
 function canonicalJson(value) {

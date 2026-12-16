@@ -122,11 +122,11 @@ function runGit(root, args) {
 }
 
 const DEFAULT_OWNER_DECISION = Object.freeze({
-  quote: "All signature checks (Recommended)",
+  quote: "Synthetic selected option (fixture)",
   kind: "selected",
-  question: "Scope of the signature removal",
-  link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
-  session: "fbc06a8f-dff5-40e6-b365-2567f93ccc26",
+  question: "Synthetic question",
+  link: "https://github.com/nandohdc/bloodtrail/issues/1#issuecomment-100001",
+  session: "00000000-0000-4000-8000-000000000001",
 });
 
 function commitFixture(root, message) {

@@ -67,6 +67,7 @@
     {"id":"NC-OD-005","test_pattern":"NC-OD-005","expected_code":"owner-decision-missing"},
     {"id":"NC-OD-006","test_pattern":"NC-OD-006","expected_code":"path-class-widening-acknowledgement-invalid"},
     {"id":"NC-OD-007","test_pattern":"NC-OD-007","expected_code":"cra-exemption-unauthorized"},
-    {"id":"NC-OD-008","test_pattern":"NC-OD-008","expected_code":"owner-decision-missing"}
+    {"id":"NC-OD-008","test_pattern":"NC-OD-008","expected_code":"owner-decision-missing"},
+    {"id":"NC-OD-009","test_pattern":"NC-OD-009","expected_code":"legacy-baseline-tampered"}
   ]
 }

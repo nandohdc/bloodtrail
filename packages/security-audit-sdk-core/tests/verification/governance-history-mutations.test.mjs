@@ -8,11 +8,11 @@ import { packageRoot, repositoryRoot } from "../../scripts/verification-helpers.
 import { runDisposableGit } from "./disposable-git.mjs";
 
 const SAMPLE_OWNER_DECISION = Object.freeze({
-  quote: "All signature checks (Recommended)",
+  quote: "Synthetic selected option (fixture)",
   kind: "selected",
-  question: "Scope of the signature removal",
-  link: "https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7744817726",
-  session: "fbc06a8f-dff5-40e6-b365-2567f93ccc26",
+  question: "Synthetic question",
+  link: "https://github.com/nandohdc/bloodtrail/issues/1#issuecomment-100001",
+  session: "00000000-0000-4000-8000-000000000001",
 });
 
 // Real history, not fixtures. Each of these is the exact defect class the gate
@@ -367,6 +367,21 @@ test("M-GH-V unsigned quoted record passes while edited legacy record or new sig
     record.ownerDecision = { ...SAMPLE_OWNER_DECISION, link: "https://github.com/nandohdc/bloodtrail/issues/1004" };
   });
   fails(malformedLink, "owner-decision-link-invalid");
+
+  const repinnedLegacy = caseRepository("candidate-repin-legacy-baseline");
+  mutateLifecycle(repinnedLegacy, (lifecycle) => {
+    const sample = structuredClone(lifecycle.governanceRecords.find((entry) => entry.change === GOVERNED_RECORD));
+    sample.change = "candidate-repinned-without-quote";
+    lifecycle.governanceRecords.push(sample);
+  });
+  git(repinnedLegacy, ["add", "-A"]);
+  const forgedCommit = git(repinnedLegacy, ["commit", "-m", "forged record"]).stdout.trim() && git(repinnedLegacy, ["rev-parse", "HEAD"]).stdout.trim();
+  const repinPolicyPath = resolve(repinnedLegacy, "openspec/governance/design-pattern-policy.json");
+  const repinPolicy = JSON.parse(readFileSync(repinPolicyPath, "utf8"));
+  repinPolicy.owner_decision_rule = { legacy_baseline_commit: forgedCommit };
+  writeFileSync(repinPolicyPath, `${JSON.stringify(repinPolicy, null, 2)}\n`, "utf8");
+  fails(repinnedLegacy, "legacy-baseline-tampered");
+  fails(repinnedLegacy, "owner-decision-missing");
 });
 
 /**
@@ -409,6 +424,10 @@ function assertInventory(root) {
 
 function prepareControl() {
   git(repositoryRoot, ["clone", "--quiet", "--no-hardlinks", repositoryRoot, controlRoot]);
+  const originMain = runDisposableGit(repositoryRoot, ["rev-parse", "--verify", "--quiet", "refs/remotes/origin/main^{commit}"]);
+  if (originMain.status === 0 && originMain.stdout.trim()) {
+    git(controlRoot, ["update-ref", "refs/remotes/origin/main", originMain.stdout.trim()]);
+  }
   overlayControl(controlRoot);
   git(controlRoot, ["add", "-A"]);
   // --allow-empty: on a clean tree the overlay is byte-identical to HEAD.

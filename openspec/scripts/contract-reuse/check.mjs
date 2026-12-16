@@ -439,7 +439,12 @@ function hasRequiredExemptionFields(record, context) {
 }
 
 function hasValidExemptionAuthority(record, context) {
-  return governanceDecisionProblemCode(context.repositoryRoot, record, GOVERNANCE_RECORD_PATH) === null;
+  return governanceDecisionProblemCode({
+    cwd: context.repositoryRoot,
+    record,
+    recordPath: GOVERNANCE_RECORD_PATH,
+    base: context.range.base,
+  }) === null;
 }
 
 function isOwnerDecisionRecord(record, context) {

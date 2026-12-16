@@ -17,7 +17,7 @@
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 
-import { blobAt, objectAtPath, trackedPaths } from "./git.mjs";
+import { blobAt, isAncestor, objectAtPath, resolveCommit, trackedPaths } from "./git.mjs";
 import { classifyPath } from "./perimeter.mjs";
 import { longestMatch } from "./paths.mjs";
 import { byCodePoint } from "./diagnostics.mjs";
@@ -45,7 +45,7 @@ export function checkPathClassWidening({ base, policyPath, policy, cwd, sink }) 
   const events = detectWideningEvents({ baselinePolicy, candidatePolicy: policy, cwd, base, policyPath, sink });
   if (events === null || events.length === 0) return;
 
-  const acknowledgement = resolveAcknowledgement(policy, cwd, sink);
+  const acknowledgement = resolveAcknowledgement(policy, base, cwd, sink);
   if (acknowledgement === null) {
     reportUnacknowledged(events, policyPath, sink);
     return;
@@ -141,7 +141,7 @@ function documentationPatterns(policy) {
  * exact closed field set. The record's binding to an exact technical commit is
  * the review-freshness verifier's job — this rule only consumes the field.
  */
-function resolveAcknowledgement(policy, cwd, sink) {
+function resolveAcknowledgement(policy, base, cwd, sink) {
   const recordPath = policy?.review_freshness?.record_path;
   const source = readRecordSource(recordPath, cwd, sink);
   if (source === null) return null;
@@ -158,7 +158,7 @@ function resolveAcknowledgement(policy, cwd, sink) {
     return null;
   }
 
-  const shapeProblem = acknowledgementShapeProblem(carriers[0], { cwd, policy, recordPath });
+  const shapeProblem = acknowledgementShapeProblem(carriers[0], { base, cwd, policy, recordPath });
   if (shapeProblem !== null) {
     sink.fail("path-class-widening-acknowledgement-invalid", recordPath, shapeProblem);
     return null;
@@ -215,7 +215,13 @@ function unknownKeyProblem(field) {
 }
 
 function ownerDecisionCarrierProblem(_field, record, context) {
-  const problemCode = governanceDecisionProblemCode(context.cwd, record, context.recordPath, context.policy);
+  const problemCode = governanceDecisionProblemCode({
+    cwd: context.cwd,
+    record,
+    recordPath: context.recordPath,
+    base: context.base,
+    policy: context.policy,
+  });
   if (problemCode === null) return null;
   return `${ACK_FIELD} must sit on a governance record carrying a valid ownerDecision (${problemCode})`;
 }
@@ -251,9 +257,10 @@ function isOwnerDecisionLink(link) {
 }
 
 /** Returns null when a governanceRecords[] entry is either legacy at baseline or has a valid ownerDecision. */
-export function governanceDecisionProblemCode(cwd, record, recordPath, policyOverride = null) {
-  const legacyBaseline = readLegacyBaseline(cwd, policyOverride);
-  if (matchesLegacyRecord(cwd, record, recordPath, legacyBaseline)) return null;
+export function governanceDecisionProblemCode({ cwd, record, recordPath, base = null, policy = null }) {
+  const trusted = readTrustedLegacyBaseline({ cwd, base, policy });
+  if (trusted.problemCode !== null) return trusted.problemCode;
+  if (matchesLegacyRecord(cwd, record, recordPath, trusted.commit)) return null;
   return ownerDecisionProblemCode(record?.ownerDecision);
 }
 
@@ -261,19 +268,68 @@ function isTrimmedText(value) {
   return typeof value === "string" && value.length > 0 && value.trim() === value;
 }
 
-function readLegacyBaseline(cwd, policyOverride) {
-  let baseline = policyOverride?.owner_decision_rule?.legacy_baseline_commit;
-  if (baseline === undefined) {
-    const policyFile = resolve(cwd, DP_POLICY_PATH);
-    if (existsSync(policyFile)) {
-      try {
-        baseline = JSON.parse(readFileSync(policyFile, "utf8"))?.owner_decision_rule?.legacy_baseline_commit;
-      } catch {
-        return null;
-      }
-    }
+function readCandidateOwnerRule(cwd, policyOverride) {
+  if (policyOverride?.owner_decision_rule !== undefined) return policyOverride.owner_decision_rule;
+  const policyFile = resolve(cwd, DP_POLICY_PATH);
+  if (!existsSync(policyFile)) return undefined;
+  try {
+    return JSON.parse(readFileSync(policyFile, "utf8"))?.owner_decision_rule;
+  } catch {
+    return null;
   }
-  return typeof baseline === "string" && OBJECT_ID.test(baseline) ? baseline : null;
+}
+
+function resolveExplicitBase(cwd, base) {
+  if (typeof base !== "string" || base.length === 0) return null;
+  return resolveCommit(base, cwd);
+}
+
+function resolveFallbackMainBase(cwd) {
+  const head = resolveCommit("HEAD", cwd);
+  const localMain = resolveCommit("refs/heads/main", cwd);
+  if (!localMain) return null;
+  return head && localMain === head ? null : localMain;
+}
+
+function resolveProtectedBase(cwd, base) {
+  const argBase = resolveExplicitBase(cwd, base);
+  const originMain = resolveCommit("refs/remotes/origin/main", cwd);
+  if (argBase && originMain && isAncestor(argBase, originMain, cwd)) return originMain;
+  if (argBase) return argBase;
+  return originMain ?? resolveFallbackMainBase(cwd);
+}
+
+function readProtectedOwnerRule(cwd, protectedBase) {
+  if (!protectedBase) return undefined;
+  const raw = blobAt(protectedBase, DP_POLICY_PATH, cwd);
+  if (raw === null) return undefined;
+  try {
+    return JSON.parse(raw)?.owner_decision_rule;
+  } catch {
+    return null;
+  }
+}
+
+function validPinOnBase(cwd, pin, protectedBase) {
+  if (!protectedBase || typeof pin !== "string" || !OBJECT_ID.test(pin)) return null;
+  return isAncestor(pin, protectedBase, cwd) ? pin : null;
+}
+
+function readTrustedLegacyBaseline({ cwd, base, policy }) {
+  const candidateRule = readCandidateOwnerRule(cwd, policy);
+  const protectedBase = resolveProtectedBase(cwd, base);
+  const protectedRule = readProtectedOwnerRule(cwd, protectedBase);
+  if (protectedRule !== undefined) {
+    const problemCode = canonicalValueJson(candidateRule) === canonicalValueJson(protectedRule)
+      ? null
+      : "legacy-baseline-tampered";
+    return { commit: validPinOnBase(cwd, protectedRule?.legacy_baseline_commit, protectedBase), problemCode };
+  }
+  if (candidateRule === undefined) return { commit: null, problemCode: null };
+  const bootstrapPin = validPinOnBase(cwd, candidateRule?.legacy_baseline_commit, protectedBase);
+  return bootstrapPin !== null
+    ? { commit: bootstrapPin, problemCode: null }
+    : { commit: null, problemCode: "legacy-baseline-invalid" };
 }
 
 function matchesLegacyRecord(cwd, record, recordPath, legacyBaseline) {
