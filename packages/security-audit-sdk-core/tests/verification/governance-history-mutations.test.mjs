@@ -375,7 +375,8 @@ test("M-GH-V unsigned quoted record passes while edited legacy record or new sig
     lifecycle.governanceRecords.push(sample);
   });
   git(repinnedLegacy, ["add", "-A"]);
-  const forgedCommit = git(repinnedLegacy, ["commit", "-m", "forged record"]).stdout.trim() && git(repinnedLegacy, ["rev-parse", "HEAD"]).stdout.trim();
+  git(repinnedLegacy, ["commit", "-m", "forged record"]);
+  const forgedCommit = git(repinnedLegacy, ["rev-parse", "HEAD"]).stdout.trim();
   const repinPolicyPath = resolve(repinnedLegacy, "openspec/governance/design-pattern-policy.json");
   const repinPolicy = JSON.parse(readFileSync(repinPolicyPath, "utf8"));
   repinPolicy.owner_decision_rule = { legacy_baseline_commit: forgedCommit };

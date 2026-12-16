@@ -285,17 +285,19 @@ function resolveExplicitBase(cwd, base) {
 }
 
 function resolveFallbackMainBase(cwd) {
-  const head = resolveCommit("HEAD", cwd);
   const localMain = resolveCommit("refs/heads/main", cwd);
   if (!localMain) return null;
-  return head && localMain === head ? null : localMain;
+  const head = resolveCommit("HEAD", cwd);
+  return localMain === head ? null : localMain;
 }
 
 function resolveProtectedBase(cwd, base) {
   const argBase = resolveExplicitBase(cwd, base);
   const originMain = resolveCommit("refs/remotes/origin/main", cwd);
-  if (argBase && originMain && isAncestor(argBase, originMain, cwd)) return originMain;
-  if (argBase) return argBase;
+  if (argBase) {
+    if (originMain && isAncestor(argBase, originMain, cwd)) return originMain;
+    return argBase;
+  }
   return originMain ?? resolveFallbackMainBase(cwd);
 }
 
@@ -311,7 +313,9 @@ function readProtectedOwnerRule(cwd, protectedBase) {
 }
 
 function validPinOnBase(cwd, pin, protectedBase) {
-  if (!protectedBase || typeof pin !== "string" || !OBJECT_ID.test(pin)) return null;
+  if (!protectedBase) return null;
+  if (typeof pin !== "string") return null;
+  if (!OBJECT_ID.test(pin)) return null;
   return isAncestor(pin, protectedBase, cwd) ? pin : null;
 }
 

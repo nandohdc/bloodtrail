@@ -124,23 +124,28 @@ function mergeBaseOrRef(repoRoot, refCommit) {
 }
 
 function resolveFallbackLocalMain(repoRoot) {
-  const head = resolveCommitRef(repoRoot, "HEAD");
   const localMain = resolveCommitRef(repoRoot, "refs/heads/main");
-  if (!localMain || (head && localMain === head)) return null;
+  if (!localMain) return null;
+  const head = resolveCommitRef(repoRoot, "HEAD");
+  if (localMain === head) return null;
   return mergeBaseOrRef(repoRoot, localMain);
 }
 
 function resolveProtectedBaseCommit(repoRoot, baseCommit) {
   const argBase = resolveCommitRef(repoRoot, baseCommit);
   const originMain = resolveCommitRef(repoRoot, "refs/remotes/origin/main");
-  if (argBase && originMain && isAncestorCommit(repoRoot, argBase, originMain)) return originMain;
-  if (argBase) return argBase;
+  if (argBase) {
+    if (originMain && isAncestorCommit(repoRoot, argBase, originMain)) return originMain;
+    return argBase;
+  }
   if (originMain) return mergeBaseOrRef(repoRoot, originMain);
   return resolveFallbackLocalMain(repoRoot);
 }
 
 function validAncestorPin(repoRoot, pin, protectedBase) {
-  if (!protectedBase || typeof pin !== "string" || !OBJECT_ID_HEX.test(pin)) return null;
+  if (!protectedBase) return null;
+  if (typeof pin !== "string") return null;
+  if (!OBJECT_ID_HEX.test(pin)) return null;
   return isAncestorCommit(repoRoot, pin, protectedBase) ? pin : null;
 }
 

@@ -343,7 +343,8 @@ function candidateBaseRefs() {
 
 function isUsableBaseCandidate(ref, resolved, head) {
   if (!resolved) return false;
-  return ref !== "refs/heads/main" || !head || resolved !== head;
+  if (ref !== "refs/heads/main") return true;
+  return resolved !== head;
 }
 
 function resolveProtectedBaseCommit() {
