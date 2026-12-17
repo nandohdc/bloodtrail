@@ -4,33 +4,36 @@
 
 ### Requirement: Sequential operation authorization is immutable and interval-scoped
 
-Every schema-backed operation authorization SHALL remain byte-immutable after its dedicated signed
+Every schema-backed operation authorization SHALL remain byte-immutable after its dedicated
 introducing commit. Governance SHALL validate the schema, first-recording history, dedicated commit,
-signature, principal, role, exact object bindings, and scope of every authorization record in an
-operation chain, including predecessors that are no longer effective. An embedded lifecycle status
-SHALL NOT exempt a signed record from provenance validation or retroactively change its authority.
+owner decision (or pinned legacy-baseline identity), principal, role, exact object bindings, and scope
+of every authorization record in an operation chain, including predecessors that are no longer
+effective. An embedded lifecycle status SHALL NOT exempt an authorization record from provenance
+validation or retroactively change its authority.
 Legacy-index status SHALL classify only the legacy records that the index binds and SHALL NOT
 override a schema-backed authorization record.
 
 A root authorization SHALL have no predecessor. A proposed successor authorization SHALL be a new
-dedicated signed record for the same change and operation, SHALL name exactly one predecessor, and
-SHALL carry a closed `supersession` binding for the predecessor's exact identifier, path, recorded
-blob SHA-256, and introducing commit SHA-1. The successor's own dedicated signed introducing commit
-SHALL bind the successor's exact path and blob. Its boundary parent anchor `boundary_parent` SHALL
+dedicated authorization record for the same change and operation, SHALL name exactly one predecessor,
+and SHALL carry a closed `supersession` binding for the predecessor's exact identifier, path, recorded
+blob SHA-256, and introducing commit SHA-1. The successor's own dedicated introducing commit SHALL
+bind the successor's exact path and blob. Its boundary parent anchor `boundary_parent` SHALL
 equal that introducing commit's sole parent commit. These predecessor and parent bindings, together
 with the successor's independently verified dedicated commit, SHALL constitute the exact transition
 evidence. Neither authorization record SHALL be edited.
 
 The graph of authorizations for each change and operation SHALL be evaluated topologically in memory.
 The validated successor graph SHALL be acyclic, SHALL contain no self-supersession, cycles, or forks,
-and SHALL resolve to exactly one effective leaf at the repository identity being evaluated. Missing,
-unsigned, stale, mismatched, ambiguous, cyclic, or conflicting supersession evidence SHALL fail closed.
+and SHALL resolve to exactly one effective leaf at the repository identity being evaluated. Missing or
+malformed owner-decision, stale, mismatched, ambiguous, cyclic, or conflicting supersession evidence
+SHALL fail closed.
 Selection SHALL NOT fall back to filename order, embedded `CURRENT` count, or documentary claims.
 
 #### Scenario: Valid immutable predecessor-to-successor transition
-- **WHEN** the predecessor and successor are independently valid immutable signed records, the successor
-  binds the predecessor and its own boundary parent exactly, the graph has one leaf, and each changed
-  path is within the scope effective at its commit
+- **WHEN** the predecessor and successor are independently valid immutable authorization records (each
+  carrying a valid quoted and linked `owner_decision` or matching the pinned legacy baseline), the
+  successor binds the predecessor and its own boundary parent exactly, the graph has one leaf, and
+  each changed path is within the scope effective at its commit
 - **THEN** governance preserves the predecessor as verified historical evidence and selects only the
   successor as effective authority for commits in the successor interval
 
@@ -45,9 +48,11 @@ Selection SHALL NOT fall back to filename order, embedded `CURRENT` count, or do
 - **THEN** governance rejects the successor with `missing-supersession-binding` and does not apply its scope
 
 #### Scenario: Successor is unsigned or signature is invalid
-- **WHEN** a successor authorization is unsigned, committed without an SSH signature, or fails
-  cryptographic verification
-- **THEN** governance rejects the successor with `invalid-signature`
+- **WHEN** a non-legacy successor authorization omits `owner_decision` or carries a malformed quote,
+  kind, question, session, or link
+- **THEN** governance rejects the successor with the corresponding `owner-decision-*` diagnostic
+  (`owner-decision-missing`, `owner-decision-quote-invalid`, `owner-decision-shape`, or
+  `owner-decision-link-invalid`) and requires no cryptographic signature
 
 #### Scenario: Predecessor attribute mismatch
 - **WHEN** a successor's declared predecessor identifier, path, blob SHA-256, or introducing commit
@@ -80,8 +85,11 @@ Selection SHALL NOT fall back to filename order, embedded `CURRENT` count, or do
 - **THEN** governance rejects the chain with `cyclic-supersession`
 
 #### Scenario: Historical inactive predecessor fails cryptographic verification
-- **WHEN** a historical predecessor lacks a valid cryptographic signature
-- **THEN** governance fails closed with `historical-signature-invalid` regardless of its superseded status
+- **WHEN** a non-legacy historical predecessor omits `owner_decision` or carries a malformed
+  `owner_decision` entry
+- **THEN** governance fails closed with the corresponding `owner-decision-*` diagnostic regardless of
+  its superseded status, while a historical predecessor matching the pinned legacy baseline remains
+  accepted without `owner_decision` (still enforcing principal and role)
 
 ### Requirement: Discrete commit sets and dedicated introducing commits
 
@@ -91,8 +99,9 @@ predecessor introducing commit, $C_B$ is the successor introducing commit, and $
 parent commit of $C_B$.
 
 The introducing commits $C_A$ and $C_B$ SHALL each be dedicated single-path commits that modify strictly
-their own authorization record. Dedicated introducing commits SHALL be verified for cryptographic signature
-validity and single-path modification, and SHALL be exempt from implementation `scope_paths` checks.
+their own authorization record. Dedicated introducing commits SHALL be verified for single-path
+modification without cryptographic signature verification, and SHALL be exempt from implementation
+`scope_paths` checks.
 Commits in $(C_A, P_B]$ SHALL be checked strictly against the predecessor's `scope_paths`.
 Commits in $(C_B, \text{HEAD}]$ SHALL be checked strictly against the successor's `scope_paths`.
 
