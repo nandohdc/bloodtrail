@@ -175,19 +175,24 @@ A test proves that a normative commit after an unsigned, quoted record makes it 
   `openspec/changes/define-normative-precedence-lifecycle/specs/change-governance/spec.md` (blob
   `8e59a7f260f1b35fc3fd49074a5587af17a163fa`) or
   `openspec/changes/define-normative-precedence-lifecycle/specs/software-design-pattern-governance/spec.md` (blob
-  `7ce68684a6fc765779c45c3327fd20a32f78f584`) is **deferred to a new authorization record, not dropped**. The
-  historical authorization record `openspec/changes/define-normative-precedence-lifecycle/authorizations/cb-018-r3-apply.json`
-  (outside this change's `owned_paths`) pins those exact blob hashes in `authorized_delta_objects`; modifying
-  either file without a new authorization record demotes it from `ACTIVE_CANDIDATE_DELTA` to
-  `PROPOSED_CANDIDATE_DELTA` (failing `R3-T038`) and activates `define-normative-precedence-lifecycle` merge-stage
-  checks (`lifecycle-stage-not-ready`, `review-binding-value-mismatch`, `review-binding-base-unavailable`,
-  `review-binding-partial`, `review-binding-post-review-change`; see `#1004` STOP record
-  https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7812882116). Those two delta files therefore stay
-  unchanged in S3 while F's unfolded delta is amended.
+  `7ce68684a6fc765779c45c3327fd20a32f78f584`) is **deferred to a new authorization record, not dropped**, tracked
+  in `tasks.md` `5.2b` and issue [#1020](https://github.com/nandohdc/bloodtrail/issues/1020) (to complete before G6
+  archives `define-normative-precedence-lifecycle`). The historical authorization record
+  `openspec/changes/define-normative-precedence-lifecycle/authorizations/cb-018-r3-apply.json` (outside this
+  change's `owned_paths`) pins those exact blob hashes in `authorized_delta_objects`; modifying either file
+  without a new authorization record demotes it from `ACTIVE_CANDIDATE_DELTA` to `PROPOSED_CANDIDATE_DELTA`
+  (failing `R3-T038`) and activates `define-normative-precedence-lifecycle` merge-stage checks
+  (`lifecycle-stage-not-ready`, `review-binding-value-mismatch`, `review-binding-base-unavailable`,
+  `review-binding-partial`, `review-binding-post-review-change`; STOP record
+  https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7812882116). On `2026-12-17T23:33:20Z` in
+  https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7824651579, the owner (`nandohdc`) **typed**:
+  `"1A, 2A. For 1A: record in D6/5.2 that the define-normative-precedence-lifecycle delta amendment is deferred to a new authorization record, not dropped. For 2A: list in the PR body and 5.2 that V03b failed from S2 drift and that verify-f-step.mjs has no fold step, plus the gates used in its place."`
+  Those two delta files therefore stay unchanged in S3 while F's unfolded delta is amended.
 - *Why at the fold, not at S1 or S2:* S1 stays confined to this change's directory. S2 proves behavior first.
   Editing F's delta before the implementation would describe behavior that does not exist yet.
 - *Risk:* F's step verifier (`verify-f-step.mjs`) or its fold checks may pin those delta bytes. S3 must run F's
-  verifier before and after the edit. If the verifier rejects the edit, S3 stops before opening a PR.
+  verifier before and after the edit. If the verifier rejects the edit, S3 stops for the owner, because changing F's
+  frozen evidence is not this change's call.
 
 **D7. Names stay where they are historical bytes.**
 - These keep their names: `signed-governance-record.schema.json`, `signed-governance-record-template.md`,
@@ -251,8 +256,9 @@ against the unchanged checker. The red-proof runs the final tests against the me
 2. **S2.** Red tests first, then the implementation of D1–D5 and D8, then verification. The PR states the legacy
    baseline commit.
 3. **S3.** The fold applies this change's deltas to the three canonical specs, amends F's unfolded delta (D6; the
-   `define-normative-precedence-lifecycle` delta amendment is deferred to a new authorization record, not dropped),
-   and updates `FOLDED_SINCE_BASE` in F's `R3-T038` pin. It is its own PR, landed by merge commit.
+   `define-normative-precedence-lifecycle` delta amendment is deferred to a new authorization record, not dropped,
+   tracked in `tasks.md` `5.2b` and [#1020](https://github.com/nandohdc/bloodtrail/issues/1020)), and updates
+   `FOLDED_SINCE_BASE` in F's `R3-T038` pin. It is its own PR, landed by merge commit.
 4. **G6.** F folds with an unsigned `FOLD` record that quotes the owner. Then this change is archived in its own PR,
    landed by merge commit.
 
@@ -266,6 +272,10 @@ is a new governed change, because the canonical specs will have moved.
   **not** pin F's delta blob (`V06`–`V09`, `V11`–`V12`, `V15` pass on an isolated F-delta planning edit), and rejects at
   `8c0a0123` because `V03b-base-checker-equals-the-trusted-copy` fails from S2 checker drift
   (`authorization-discovery.mjs`, `model.mjs`) and `V09-step-perimeter` rejects non-F fold paths since
-  `verify-f-step.mjs` has no fold step. S3 is gated by the repository verification suites listed in `tasks.md` `5.2`.
+  `verify-f-step.mjs` has no fold step (STOP record
+  https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7812882116). On `2026-12-17T23:33:20Z` in
+  https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7824651579, the owner (`nandohdc`) **typed**:
+  `"1A, 2A. For 1A: record in D6/5.2 that the define-normative-precedence-lifecycle delta amendment is deferred to a new authorization record, not dropped. For 2A: list in the PR body and 5.2 that V03b failed from S2 drift and that verify-f-step.mjs has no fold step, plus the gates used in its place."`
+  S3 is gated by the repository verification suites listed in `tasks.md` `5.2`.
 - **Duplicate sub-issue.** #1003 and #1004 are duplicate sub-issues of #972. F's proposal on `main` cites #1004, so
   this change tracks #1004. Whether to close #1003 is the owner's call.
