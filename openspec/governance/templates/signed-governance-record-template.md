@@ -1,27 +1,17 @@
-# Signed Governance Record — <change-id>
+# Governance Record — <change-id>
 
-One record carries technical review **and** the project-owner decision. There is no separate review
-record and no separate decision record: the canonical `change-governance` capability requires them to
-be one signed record rather than separate governed task groups.
+One unsigned governance record carries technical review **and** the project-owner decision (quoted verbatim and linked in `ownerDecision`). There is no separate review record and no separate decision record: the canonical `change-governance` capability requires them to be one governance record rather than separate governed task groups.
 
-The record lives as an entry in `packages/security-audit-sdk-core/verification-lifecycle.json` under
-`governanceRecords[]`, which is what `check-governance-history.mjs` resolves and enforces. This
-template is the shape to fill in; the JSON below is the shape to commit.
+The record lives as an entry in `packages/security-audit-sdk-core/verification-lifecycle.json` under `governanceRecords[]`, which is what `check-governance-history.mjs` resolves and enforces. This template is the shape to fill in; the JSON below is the shape to commit.
 
 ## Binding rules
 
-- The record binds a **content object** — a tree or subtree identifier — and additionally names the
-  technical commit. A commit hash alone is not enough: a commit cannot record its own identifier, and
-  a commit can be orphaned.
-- Every declared reviewed path must resolve inside the bound candidate content, and the declared
-  object must be the object that path resolves to. Syntactic validity is not acceptance.
-- **No reviewed path may contain this record.** Signing a record stored inside the reviewed content
-  would change that content, which is the self-reference the content-object binding exists to remove.
-- AI-produced analysis may inform the record. It is not review, approval, or assurance, and approval
-  is never inferred from passing tests, checked tasks, issue state, pull-request state, or merged
-  state.
-- Any change to a normative path after signing makes the record stale. A governance-record-only
-  commit does not.
+- The record binds a **content object** — a tree or subtree identifier — and additionally names the technical commit. A commit hash alone is not enough: a commit cannot record its own identifier, and a commit can be orphaned.
+- Every declared reviewed path must resolve inside the bound candidate content, and the declared object must be the object that path resolves to. Syntactic validity is not acceptance.
+- **No reviewed path may contain this record.** Writing a record stored inside the reviewed content would change that content, which is the self-reference the content-object binding exists to remove.
+- New records are **not** signed (`signed` and `reviewer.signedAt` are omitted in the `verification-lifecycle.json` `governanceRecords[]` JSON shape enforced by `check-governance-history.mjs`; note that `signed-governance-record.schema.json` still lists `signed` and `reviewer.signed_at` as mandatory only for R9/R14 baseline schema-evolution compatibility); instead they carry `ownerDecision` with the owner's verbatim words, `kind` (`"typed"` or `"selected"`, plus `question` when `"selected"` and optional `session`), and a comment `link` on this repository. Existing legacy records stay byte-identical and keep their historical fields untouched.
+- AI-produced analysis may inform the record. It is not review, approval, or assurance, and approval is never inferred from passing tests, checked tasks, issue state, pull-request state, or merged state.
+- Any change to a normative path after the governance record makes the record stale. A governance-record-only commit does not.
 
 ## Record
 
@@ -55,8 +45,14 @@ template is the shape to fill in; the JSON below is the shape to commit.
     "Project-owner/implementer governance; not independent security, privacy, legal, or technical assurance.",
     "AI-produced analysis informed the implementation and is not review, approval, or assurance."
   ],
-  "signed": true,
-  "reviewer": { "name": "<name (handle)>", "signedAt": "<YYYY-MM-DD>" }
+  "reviewer": { "name": "<name (handle)>" },
+  "ownerDecision": {
+    "quote": "<verbatim owner words>",
+    "kind": "selected",
+    "question": "<short question text when kind is selected>",
+    "link": "https://github.com/nandohdc/bloodtrail/issues/<n>#issuecomment-<id>",
+    "session": "<optional conversation/session id>"
+  }
 }
 ```
 
@@ -80,6 +76,4 @@ For a change governed by design-pattern governance, the record also states:
 
 ## What this record does not do
 
-Signing establishes the `governance_signed` state. It does not merge, does not activate, does not
-materialize the canonical capability, does not archive, and does not authorize publication or
-deployment. Those states are established separately and reported separately.
+Recording the governance decision establishes the recorded review state. It does not merge, does not activate, does not materialize the canonical capability, does not archive, and does not authorize publication or deployment. Those states are established separately and reported separately.

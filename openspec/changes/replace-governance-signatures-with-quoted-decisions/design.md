@@ -121,17 +121,23 @@ A test proves that a normative commit after an unsigned, quoted record makes it 
 **D4. A pinned legacy baseline grandfathers existing records.**
 - `openspec/governance/design-pattern-policy.json` gains `owner_decision_rule.legacy_baseline_commit`. It is the
   `main` commit that the implementation PR is cut from, recorded in the implementation commit.
-- **Legacy identity is content-based and path-independent for authorizations:**
+- Checkers resolve `legacy_baseline_commit` from the protected base (never trusting an unverified candidate policy
+  override): once the protected base defines `owner_decision_rule`, candidate modifications to `owner_decision_rule`
+  fail closed (`legacy-baseline-tampered`); during initial bootstrap before the protected base defines it, the candidate
+  pin is accepted only if it is an ancestor of the protected base (`legacy-baseline-invalid` otherwise).
+- **Legacy identity is content-and-path-bound for authorizations, review bindings, and governance records:**
   - For a `verification-lifecycle.json` `governanceRecords[]` entry, a record is legacy when its canonical JSON equals
     an entry present in `verification-lifecycle.json` at `legacy_baseline_commit`.
-  - For an operation authorization record, legacy identity is **content-based and path-independent**: a record is legacy
-    when its Git blob OID exists in the set of authorization-record blobs under `openspec/changes/**/authorizations/`
-    at `legacy_baseline_commit`. Looking up by blob OID rather than path ensures that G6's archive relocation of
-    `correct-sequential-authorization-lifecycle` and `define-normative-precedence-lifecycle` under
-    `openspec/changes/archive/<date>-.../` preserves legacy status for byte-identical records (satisfying R15's
-    `"Archive relocation is byte-identical"` scenario).
+  - For an operation authorization or `SIGNED_MARKDOWN_BOOTSTRAP` record, a record is legacy when its Git blob matches
+    the blob at the same path at `legacy_baseline_commit`, or—when located under
+    `openspec/changes/archive/<YYYY-MM-DD>-<change-id>/<relpath>`—at its exact pre-archive path
+    `openspec/changes/<change-id>/<relpath>` at `legacy_baseline_commit`. A byte-identical copy placed at any new
+    authorization path or foreign change directory is **not** legacy and fails `owner-decision-missing`.
+  - For a normative-precedence review binding file, legacy identity is exact blob equality at the same path at
+    `legacy_baseline_commit`.
 - A legacy record is accepted without an owner-decision entry (`ownerDecision` / `owner_decision`), and its signed
-  fields are not read. Every other record must carry a valid owner-decision entry.
+  fields are not read (though `SCHEMA_JSON` and `SIGNED_MARKDOWN_BOOTSTRAP` authorizations still validate principal and
+  role against the trusted authority registry). Every other record must carry a valid owner-decision entry.
 - *Why:* the seven current `governanceRecords[]` entries are all `signed: true`, and the authorization records under
   `openspec/changes/*/authorizations/` were committed signed. The normative-precedence requirements make historical
   bindings immutable. A pinned commit derives the legacy set from history, so no hand-written list can drift.
@@ -140,9 +146,9 @@ A test proves that a normative commit after an unsigned, quoted record makes it 
   quote, which is the gap this change must not open.
 
 **D5. The cryptographic path is removed outright.**
-- `verifySignedCommit` and the `ssh-keygen` fixtures go. `signedRecordProblems` becomes `ownerDecisionProblems`. It
-  keeps the principal-and-role check (`authorization-authority-invalid`) and adds the D1 checks for non-legacy
-  records.
+- `verifySignedCommit` and the `ssh-keygen` fixtures go. `signedRecordProblems` becomes `ownerDecisionProblems`
+  covering both `SCHEMA_JSON` and `SIGNED_MARKDOWN_BOOTSTRAP` records. It keeps the principal-and-role check
+  (`authorization-authority-invalid`) and adds the D1 checks for non-legacy records.
 - The registry bootstrap keeps its parent, proposal, and bootstrap-record binding checks
   (`bootstrap.authorized_proposal_commit` and `"AUTHORIZATION_SCOPE=CB-001-REVISION-3-IMPLEMENTATION"`), drops
   `verifySignedCommit`, and drops `activeKey(principal)` and the `key.fingerprint` needle from `bootstrapRecordBinds`.
@@ -172,7 +178,14 @@ A test proves that a normative commit after an unsigned, quoted record makes it 
 - These keep their names: `signed-governance-record.schema.json`, `signed-governance-record-template.md`,
   `acknowledged_in_signed_record`, `signed_record_commit`, `signed_record_content_object`,
   `SIGNED_MARKDOWN_BOOTSTRAP`, `SIGNED_DIRECT_CHILD_APPLY_AUTHORIZATION` and `authorization-self-enrolled-signer`.
-- The template's prose and the schema's `note` say that the record is not signed and carries `ownerDecision`.
+- The template's prose and the schema's `note` say that new runtime `governanceRecords[]` entries are not signed, omit
+  `signed` and `reviewer.signedAt`, and carry `ownerDecision`. Under R9/R14 (`compareSchemaCompatibility` in
+  `schema.mjs`), `checkSchemaEvolution` rejects weakening any previously-mandatory field on schemas listed under
+  `policy.schemas`; therefore `signed-governance-record.schema.json` (version `1.1`) retains `signed` and
+  `reviewer.signed_at` as `required: true` for monotonic schema-evolution compatibility while adding optional
+  `ownerDecision`, whereas executable runtime gates (`check-governance-history.mjs`, `review-freshness.mjs`,
+  `path-widening.mjs`, `contract-reuse/check.mjs`) judge `verification-lifecycle.json` `governanceRecords[]` under
+  the unsigned `ownerDecision` template shape.
 - Scenario names in the canonical specs that say "signed" or "signing" are kept. The two canonical requirement titles
   containing `"signed"` (`R15 — One signed governance record binds frozen technical content` and
   `Review and authorization are one signed record bound to a content object`) are also kept unchanged alongside scenario

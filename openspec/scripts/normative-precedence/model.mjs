@@ -16,7 +16,13 @@ import {
 } from "./shared.mjs";
 import { transitionAllowed, validatePolicy } from "./policy-validation.mjs";
 import { validateActivation, validateCompatibilityTransition, validateReviewBinding } from "./binding-validation.mjs";
-import { authorizationCoversDelta, discoverAuthorizations } from "./authorization-discovery.mjs";
+import {
+  authorizationCoversDelta,
+  discoverAuthorizations,
+  isLegacyFileBlob,
+  loadTrustedLegacyBaseline,
+  validateOwnerDecisionEntry,
+} from "./authorization-discovery.mjs";
 import { authorizedPathMatches, classifyCommitOperation, evaluateCommitIntervals } from "./sequential-authorization.mjs";
 import { inspectFold } from "./fold-validation.mjs";
 import { selectCurrentPinSet } from "./pin-sets.mjs";
@@ -680,9 +686,13 @@ function reviewFreshnessDiagnostics(context) {
   return diagnostics;
 }
 
-function reviewIdentityDiagnostics(policy, path, binding) {
-  if (binding.change_id === policy.change_id && binding.signed === true) return [];
-  return [diagnostic("review-binding-authority-invalid", path, "review must be a signed decision for this exact change")];
+function reviewIdentityDiagnostics({ repoRoot, policy, path, binding, baseCommit }) {
+  if (binding.change_id !== policy.change_id) {
+    return [diagnostic("review-binding-authority-invalid", path, "review must decide this exact change")];
+  }
+  const legacyBaseline = loadTrustedLegacyBaseline(repoRoot, baseCommit);
+  if (isLegacyFileBlob(repoRoot, path, legacyBaseline.commit)) return [...legacyBaseline.diagnostics];
+  return [...legacyBaseline.diagnostics, ...validateOwnerDecisionEntry(binding.owner_decision, path)];
 }
 
 function requiredReviewGrant(policy, stage) {
@@ -702,15 +712,15 @@ function reviewReachabilityDiagnostics(repoRoot, path, technicalCommit) {
   return [diagnostic("review-binding-commit-unreachable", path, "reviewed technical commit is not an ancestor of HEAD")];
 }
 
-function reviewAuthorityDiagnostics({ repoRoot, policy, stage, path, binding, technicalCommit }) {
+function reviewAuthorityDiagnostics({ repoRoot, policy, stage, path, binding, technicalCommit, baseCommit }) {
   return [
-    ...reviewIdentityDiagnostics(policy, path, binding),
+    ...reviewIdentityDiagnostics({ repoRoot, policy, path, binding, baseCommit }),
     ...reviewGrantDiagnostics(policy, stage, path, binding),
     ...reviewReachabilityDiagnostics(repoRoot, path, technicalCommit)
   ];
 }
 
-function inspectReviewEvidence({ repoRoot, policy, stage, scope, rangeChanges, lifecycle, diagnostics, observations }) {
+function inspectReviewEvidence({ repoRoot, policy, stage, scope, rangeChanges, lifecycle, baseCommit, diagnostics, observations }) {
   const path = policy.repository_evidence.review_record_path;
   if (stage === "fold") {
     observations.push(diagnostic("review-binding-pending", path,
@@ -734,7 +744,7 @@ function inspectReviewEvidence({ repoRoot, policy, stage, scope, rangeChanges, l
   const expected = buildReviewExpectation({ repoRoot, policy, binding, scope, diagnostics, path });
   diagnostics.push(...validateReviewBinding(binding, expected.validation));
   diagnostics.push(...reviewFreshnessDiagnostics({ repoRoot, rangeChanges, scope, recordOnly: expected.recordOnly, expectedObjects: expected.expectedObjects }));
-  diagnostics.push(...reviewAuthorityDiagnostics({ repoRoot, policy, stage, path, binding, technicalCommit: expected.technicalCommit }));
+  diagnostics.push(...reviewAuthorityDiagnostics({ repoRoot, policy, stage, path, binding, technicalCommit: expected.technicalCommit, baseCommit }));
   return { path, binding, object: gitObject(repoRoot, path), expectedObjects: expected.expectedObjects };
 }
 
@@ -1060,6 +1070,7 @@ function inspectGovernedEvidence(context) {
     stage: currentStage,
     scope,
     lifecycle: evidence.lifecycle,
+    baseCommit,
     rangeChanges: range.rangeTouchesChange ? range.rangeChanges : null
   });
   evidence.activation = inspectActivationEvidence({ ...context, stage: currentStage, review: evidence.review });

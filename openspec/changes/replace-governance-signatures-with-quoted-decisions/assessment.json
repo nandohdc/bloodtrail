@@ -49,6 +49,7 @@
     "openspec/tests/design-pattern-governance/normative-precedence-sequential-authorization-controls.mjs",
     "openspec/tests/design-pattern-governance/normative-precedence-repository.test.mjs",
     "openspec/tests/design-pattern-governance/review-freshness.test.mjs",
+    "openspec/tests/design-pattern-governance/self-governance.test.mjs",
     "openspec/tests/design-pattern-governance/mutation-assurance.test.mjs",
     "openspec/tests/design-pattern-governance/fixtures/normative-precedence/revision-3-negative-controls.json",
     "openspec/tests/design-pattern-governance/fixtures/normative-precedence/revision-3-mutants.json",
@@ -173,7 +174,7 @@
         "4.1"
       ],
       "evidence_ids": [
-        "a signed record matching the legacy baseline under path-independent authorization blob-OID identity or canonical-JSON governanceRecords[] equality (including byte-identical archive relocation in G6) passes without an owner decision, a one-byte edit or a new signed record fails owner-decision-missing, and the registry, activation record and archived assessments are unchanged"
+        "a signed record matching the legacy baseline under same-path or exact archive-relocation authorization blob equality or canonical-JSON governanceRecords[] equality (including byte-identical archive relocation in G6, while rejecting copies at new paths or candidate re-pinning of legacy_baseline_commit) passes without an owner decision, a one-byte edit or a new signed record fails owner-decision-missing, and the registry, activation record and archived assessments are unchanged"
       ]
     },
     "implementation-freshness-keys-on-record": {

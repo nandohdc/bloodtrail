@@ -55,6 +55,18 @@
     },
     "predecessor": {"type":"string","pattern":"^[a-z0-9][a-z0-9-]+$"},
     "supersedes": {"type":"array","uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]+$"}},
-    "revokes": {"type":"array","uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]+$"}}
+    "revokes": {"type":"array","uniqueItems":true,"items":{"type":"string","pattern":"^[a-z0-9][a-z0-9-]+$"}},
+    "owner_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["quote", "kind", "link"],
+      "properties": {
+        "quote": {"type": "string"},
+        "kind": {"enum": ["typed", "selected"]},
+        "link": {"type": "string"},
+        "question": {"type": "string"},
+        "session": {"type": "string"}
+      }
+    }
   }
 }

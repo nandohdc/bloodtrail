@@ -24,7 +24,7 @@
       "type":"array","minItems":1,
       "items":{
         "type":"object","additionalProperties":false,
-        "required":["id","display_name","roles","ssh_signing_keys"],
+        "required":["id","display_name","roles"],
         "properties":{
           "id":{"type":"string","minLength":1},
           "display_name":{"type":"string","minLength":1},
