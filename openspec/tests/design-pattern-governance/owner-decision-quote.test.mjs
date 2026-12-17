@@ -20,7 +20,7 @@ const repoRoot = resolve(here, "../../..");
 const { discoverAuthorizations, loadTrustedAuthorityRegistry } = await import(
   pathToFileURL(resolve(repoRoot, "openspec/scripts/normative-precedence/authorization-discovery.mjs")).href
 );
-const { inspectRepository, loadPolicy } = await import(
+const { inspectRepository } = await import(
   pathToFileURL(resolve(repoRoot, "openspec/scripts/normative-precedence/model.mjs")).href
 );
 const { recomputePinEvidence } = await import(

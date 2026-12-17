@@ -242,7 +242,7 @@ function buildAuthJson(ctx, { id, scopePaths, status = "CURRENT", boundaryParent
     authorized_capabilities: ["change-governance"],
     authorized_delta_objects: { "change-governance": ctx.deltaObject }
   };
-  if (ownerDecision !== null && ownerDecision !== undefined) record.owner_decision = ownerDecision;
+  if (ownerDecision !== null) record.owner_decision = ownerDecision;
   if (boundaryParent) record.boundary_parent = boundaryParent;
   if (supersession !== null) record.supersession = supersession;
   return record;
