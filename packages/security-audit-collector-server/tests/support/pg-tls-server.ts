@@ -28,14 +28,54 @@ export interface TestPki {
   dispose(): void;
 }
 
-function runOpenssl(args: ReadonlyArray<string>, cwd: string): void {
-  execFileSync("openssl", [...args], { cwd, stdio: "pipe" });
+interface CaSpec {
+  readonly dir: string;
+  readonly name: string;
+  readonly cn: string;
 }
 
-function createCa(dir: string, name: string, cn: string): CertificateBundle {
-  const keyPath = resolve(dir, `${name}.key`);
-  const certPath = resolve(dir, `${name}.crt`);
-  const cfgPath = resolve(dir, `${name}.cnf`);
+interface LeafCertSpec {
+  readonly dir: string;
+  readonly name: string;
+  readonly cn: string;
+  readonly san: string;
+  readonly caName: string;
+}
+
+interface PgFrame {
+  readonly type: string;
+  readonly payload: Buffer;
+}
+
+interface ParsedPgFrame extends PgFrame {
+  readonly rest: Buffer;
+}
+
+interface ServerStats {
+  sslRequests: number;
+  tlsHandshakesSucceeded: number;
+  startupMessages: number;
+  readonly receivedTokens: string[];
+  queriesReceived: number;
+  connectionCounter: number;
+}
+
+interface UpstreamBridgeSpec {
+  readonly clientStream: tls.TLSSocket;
+  readonly upstreamUrl: string;
+  readonly startupFrame: Buffer;
+  readonly trailing: Buffer;
+  readonly sockets: Set<net.Socket>;
+}
+
+function runOpenssl(spec: { readonly args: ReadonlyArray<string>; readonly cwd: string }): void {
+  execFileSync("openssl", [...spec.args], { cwd: spec.cwd, stdio: "pipe" });
+}
+
+function createCa(spec: CaSpec): CertificateBundle {
+  const keyPath = resolve(spec.dir, `${spec.name}.key`);
+  const certPath = resolve(spec.dir, `${spec.name}.crt`);
+  const cfgPath = resolve(spec.dir, `${spec.name}.cnf`);
   writeFileSync(
     cfgPath,
     [
@@ -44,92 +84,64 @@ function createCa(dir: string, name: string, cn: string): CertificateBundle {
       "x509_extensions = v3_ca",
       "prompt = no",
       "[dn]",
-      `CN = ${cn}`,
+      `CN = ${spec.cn}`,
       "[v3_ca]",
       "basicConstraints = critical, CA:TRUE",
       "keyUsage = critical, keyCertSign, cRLSign",
       "subjectKeyIdentifier = hash",
     ].join("\n") + "\n",
   );
-  runOpenssl(
-    ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", keyPath, "-out", certPath, "-config", cfgPath],
-    dir,
-  );
-  return {
-    cert: readFileSync(certPath, "utf8"),
-    key: readFileSync(keyPath, "utf8"),
-  };
+  runOpenssl({
+    args: ["req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "2", "-keyout", keyPath, "-out", certPath, "-config", cfgPath],
+    cwd: spec.dir,
+  });
+  return { cert: readFileSync(certPath, "utf8"), key: readFileSync(keyPath, "utf8") };
 }
 
-function createLeafCert(
-  dir: string,
-  name: string,
-  cn: string,
-  san: string,
-  caName: string,
-): CertificateBundle {
-  const keyPath = resolve(dir, `${name}.key`);
-  const csrPath = resolve(dir, `${name}.csr`);
-  const certPath = resolve(dir, `${name}.crt`);
-  const extPath = resolve(dir, `${name}.ext`);
-  const caCertPath = resolve(dir, `${caName}.crt`);
-  const caKeyPath = resolve(dir, `${caName}.key`);
+function createLeafCert(spec: LeafCertSpec): CertificateBundle {
+  const keyPath = resolve(spec.dir, `${spec.name}.key`);
+  const csrPath = resolve(spec.dir, `${spec.name}.csr`);
+  const certPath = resolve(spec.dir, `${spec.name}.crt`);
+  const extPath = resolve(spec.dir, `${spec.name}.ext`);
+  const caCertPath = resolve(spec.dir, `${spec.caName}.crt`);
+  const caKeyPath = resolve(spec.dir, `${spec.caName}.key`);
   writeFileSync(
     extPath,
     [
       "basicConstraints = critical, CA:FALSE",
       "keyUsage = critical, digitalSignature, keyEncipherment",
       "extendedKeyUsage = serverAuth",
-      `subjectAltName = ${san}`,
+      `subjectAltName = ${spec.san}`,
     ].join("\n") + "\n",
   );
-  runOpenssl(["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", csrPath, "-subj", `/CN=${cn}`], dir);
-  runOpenssl(
-    [
-      "x509",
-      "-req",
-      "-in",
-      csrPath,
-      "-CA",
-      caCertPath,
-      "-CAkey",
-      caKeyPath,
-      "-CAcreateserial",
-      "-out",
-      certPath,
-      "-days",
-      "2",
-      "-extfile",
-      extPath,
+  runOpenssl({
+    args: ["req", "-new", "-newkey", "rsa:2048", "-nodes", "-keyout", keyPath, "-out", csrPath, "-subj", `/CN=${spec.cn}`],
+    cwd: spec.dir,
+  });
+  runOpenssl({
+    args: [
+      "x509", "-req", "-in", csrPath, "-CA", caCertPath, "-CAkey", caKeyPath,
+      "-CAcreateserial", "-out", certPath, "-days", "2", "-extfile", extPath,
     ],
-    dir,
-  );
-  return {
-    cert: readFileSync(certPath, "utf8"),
-    key: readFileSync(keyPath, "utf8"),
-  };
+    cwd: spec.dir,
+  });
+  return { cert: readFileSync(certPath, "utf8"), key: readFileSync(keyPath, "utf8") };
 }
 
 export function createTestPki(): TestPki {
   const dir = mkdtempSync(resolve(tmpdir(), "bloodtrail-pg-tls-pki-"));
-  const trustedCa = createCa(dir, "ca-trusted", "Bloodtrail Test Trusted CA");
-  const untrustedCa = createCa(dir, "ca-untrusted", "Bloodtrail Test Untrusted CA");
-  const validIpCert = createLeafCert(dir, "leaf-ip", "127.0.0.1", "IP:127.0.0.1", "ca-trusted");
-  const validLocalhostCert = createLeafCert(dir, "leaf-localhost", "localhost", "DNS:localhost", "ca-trusted");
-  const mismatchedHostCert = createLeafCert(
-    dir,
-    "leaf-mismatch",
-    "wrong-db.rds.internal",
-    "DNS:wrong-db.rds.internal",
-    "ca-trusted",
-  );
-  const untrustedCert = createLeafCert(
-    dir,
-    "leaf-untrusted",
-    "localhost",
-    "IP:127.0.0.1, DNS:localhost",
-    "ca-untrusted",
-  );
+  const trustedCa = createCa({ dir, name: "ca-trusted", cn: "Bloodtrail Test Trusted CA" });
+  const untrustedCa = createCa({ dir, name: "ca-untrusted", cn: "Bloodtrail Test Untrusted CA" });
+  const validIpCert = createLeafCert({ dir, name: "leaf-ip", cn: "127.0.0.1", san: "IP:127.0.0.1", caName: "ca-trusted" });
+  const validLocalhostCert = createLeafCert({
+    dir, name: "leaf-localhost", cn: "localhost", san: "DNS:localhost", caName: "ca-trusted",
+  });
+  const mismatchedHostCert = createLeafCert({
+    dir, name: "leaf-mismatch", cn: "wrong-db.rds.internal", san: "DNS:wrong-db.rds.internal", caName: "ca-trusted",
+  });
+  const untrustedCert = createLeafCert({
+    dir, name: "leaf-untrusted", cn: "localhost", san: "IP:127.0.0.1, DNS:localhost", caName: "ca-untrusted",
+  });
   return {
     trustedCaPem: trustedCa.cert,
     untrustedCaPem: untrustedCa.cert,
@@ -164,62 +176,60 @@ export interface PgTlsServerHandle {
 
 const PG_SSL_REQUEST_CODE = 80877103; // 0x04d2162f
 
-function pgMessage(type: string, payload: Buffer): Buffer {
-  const out = Buffer.alloc(1 + 4 + payload.length);
-  out.write(type, 0, 1, "ascii");
-  out.writeInt32BE(4 + payload.length, 1);
-  payload.copy(out, 5);
+function pgMessage(frame: PgFrame): Buffer {
+  const out = Buffer.alloc(1 + 4 + frame.payload.length);
+  out.write(frame.type, 0, 1, "ascii");
+  out.writeInt32BE(4 + frame.payload.length, 1);
+  frame.payload.copy(out, 5);
   return out;
 }
 
 function authCleartextMessage(): Buffer {
   const payload = Buffer.alloc(4);
-  payload.writeInt32BE(3, 0); // AuthenticationCleartextPassword
-  return pgMessage("R", payload);
+  payload.writeInt32BE(3, 0);
+  return pgMessage({ type: "R", payload });
 }
 
 function authOkAndReady(): Buffer {
   const authOk = Buffer.alloc(4);
   authOk.writeInt32BE(0, 0);
-  const ready = Buffer.from("I", "ascii");
-  return Buffer.concat([pgMessage("R", authOk), pgMessage("Z", ready)]);
+  return Buffer.concat([
+    pgMessage({ type: "R", payload: authOk }),
+    pgMessage({ type: "Z", payload: Buffer.from("I", "ascii") }),
+  ]);
 }
 
 function authFailedErrorResponse(): Buffer {
-  const body = Buffer.from("SERROR\0VERROR\0C28P01\0Mpassword authentication failed\0\0", "utf8");
-  return pgMessage("E", body);
+  const payload = Buffer.from("SERROR\0VERROR\0C28P01\0Mpassword authentication failed\0\0", "utf8");
+  return pgMessage({ type: "E", payload });
 }
 
 function insertReturningRowResponse(): Buffer {
-  // ParseComplete, BindComplete, RowDescription(1 col event_id), DataRow(1 col), CommandComplete, ReadyForQuery
-  const parseComplete = pgMessage("1", Buffer.alloc(0));
-  const bindComplete = pgMessage("2", Buffer.alloc(0));
-
   const colName = Buffer.from("event_id\0", "utf8");
   const colMeta = Buffer.alloc(18);
-  colMeta.writeInt32BE(0, 0); // table oid
-  colMeta.writeInt16BE(0, 4); // attr num
-  colMeta.writeInt32BE(25, 6); // text oid
-  colMeta.writeInt16BE(-1, 10); // typlen
-  colMeta.writeInt32BE(-1, 12); // typmod
-  colMeta.writeInt16BE(0, 16); // format text
+  colMeta.writeInt32BE(25, 6);
+  colMeta.writeInt16BE(-1, 10);
+  colMeta.writeInt32BE(-1, 12);
   const colCount = Buffer.alloc(2);
   colCount.writeInt16BE(1, 0);
-  const rowDesc = pgMessage("T", Buffer.concat([colCount, colName, colMeta]));
 
   const valBytes = Buffer.from("synthetic-event", "utf8");
   const dataRow = Buffer.alloc(2 + 4 + valBytes.length);
   dataRow.writeInt16BE(1, 0);
   dataRow.writeInt32BE(valBytes.length, 2);
   valBytes.copy(dataRow, 6);
-  const rowMsg = pgMessage("D", dataRow);
 
-  const cmdComplete = pgMessage("C", Buffer.from("INSERT 0 1\0", "utf8"));
-  const ready = pgMessage("Z", Buffer.from("I", "ascii"));
-  return Buffer.concat([parseComplete, bindComplete, rowDesc, rowMsg, cmdComplete, ready]);
+  return Buffer.concat([
+    pgMessage({ type: "1", payload: Buffer.alloc(0) }),
+    pgMessage({ type: "2", payload: Buffer.alloc(0) }),
+    pgMessage({ type: "T", payload: Buffer.concat([colCount, colName, colMeta]) }),
+    pgMessage({ type: "D", payload: dataRow }),
+    pgMessage({ type: "C", payload: Buffer.from("INSERT 0 1\0", "utf8") }),
+    pgMessage({ type: "Z", payload: Buffer.from("I", "ascii") }),
+  ]);
 }
 
-function readNextMessage(buffer: Buffer): { type: string; payload: Buffer; rest: Buffer } | null {
+function readNextMessage(buffer: Buffer): ParsedPgFrame | null {
   if (buffer.length < 5) return null;
   const type = buffer.subarray(0, 1).toString("ascii");
   const length = buffer.readInt32BE(1);
@@ -231,162 +241,204 @@ function readNextMessage(buffer: Buffer): { type: string; payload: Buffer; rest:
   };
 }
 
+function extractNullTerminatedText(payload: Buffer): string {
+  const nulIndex = payload.indexOf(0);
+  const slice = nulIndex >= 0 ? payload.subarray(0, nulIndex) : payload;
+  return slice.toString("utf8");
+}
+
+function bridgeToUpstream(spec: UpstreamBridgeSpec): void {
+  const parsed = new URL(spec.upstreamUrl);
+  const upstream = net.connect({ host: parsed.hostname, port: Number(parsed.port || "5432") });
+  spec.sockets.add(upstream);
+  upstream.on("close", () => spec.sockets.delete(upstream));
+  upstream.on("error", () => spec.clientStream.destroy());
+  spec.clientStream.on("error", () => upstream.destroy());
+  spec.clientStream.on("close", () => upstream.destroy());
+  upstream.on("connect", () => {
+    upstream.write(spec.startupFrame);
+    if (spec.trailing.length > 0) upstream.write(spec.trailing);
+    spec.clientStream.pipe(upstream);
+    upstream.pipe(spec.clientStream);
+  });
+}
+
+interface SessionInit {
+  readonly stream: tls.TLSSocket;
+  readonly options: PgTlsServerOptions;
+  readonly stats: ServerStats;
+  readonly sockets: Set<net.Socket>;
+  readonly prebuffered: Buffer;
+}
+
+class PgTlsSession {
+  readonly #stream: tls.TLSSocket;
+  readonly #options: PgTlsServerOptions;
+  readonly #stats: ServerStats;
+  readonly #sockets: Set<net.Socket>;
+  #phase: "startup" | "password" | "ready" | "proxied" = "startup";
+  #buffer: Buffer<ArrayBufferLike>;
+  #savedStartupFrame: Buffer = Buffer.alloc(0);
+
+  constructor(init: SessionInit) {
+    this.#stream = init.stream;
+    this.#options = init.options;
+    this.#stats = init.stats;
+    this.#sockets = init.sockets;
+    this.#buffer = init.prebuffered;
+    this.#stream.on("data", (chunk: Buffer) => {
+      if (this.#phase === "proxied") return;
+      this.#buffer = Buffer.concat([this.#buffer, chunk]);
+      this.#drain();
+    });
+    if (this.#buffer.length > 0) this.#drain();
+  }
+
+  #drain(): void {
+    while (this.#phase !== "proxied") {
+      if (!this.#step()) return;
+    }
+  }
+
+  #step(): boolean {
+    if (this.#phase === "startup") return this.#handleStartup();
+    if (this.#phase === "password") return this.#handlePassword();
+    return this.#handleReady();
+  }
+
+  #handleStartup(): boolean {
+    if (this.#buffer.length < 4) return false;
+    const length = this.#buffer.readInt32BE(0);
+    if (length < 8 || this.#buffer.length < length) return false;
+    this.#savedStartupFrame = Buffer.from(this.#buffer.subarray(0, length));
+    this.#buffer = this.#buffer.subarray(length);
+    this.#stats.startupMessages += 1;
+    this.#phase = "password";
+    this.#stream.write(authCleartextMessage());
+    return true;
+  }
+
+  #handlePassword(): boolean {
+    const msg = readNextMessage(this.#buffer);
+    if (!msg) return false;
+    this.#buffer = msg.rest;
+    if (msg.type !== "p") {
+      this.#stream.end();
+      return false;
+    }
+    const token = extractNullTerminatedText(msg.payload);
+    this.#stats.connectionCounter += 1;
+    this.#stats.receivedTokens.push(token);
+    const accepted = this.#options.acceptToken ? this.#options.acceptToken(token, this.#stats.connectionCounter) : true;
+    if (!accepted) {
+      this.#stream.write(authFailedErrorResponse());
+      this.#stream.end();
+      return false;
+    }
+    return this.#completeAuth();
+  }
+
+  #completeAuth(): boolean {
+    if (this.#options.upstreamUrl !== undefined) {
+      this.#phase = "proxied";
+      bridgeToUpstream({
+        clientStream: this.#stream,
+        upstreamUrl: this.#options.upstreamUrl,
+        startupFrame: this.#savedStartupFrame,
+        trailing: this.#buffer,
+        sockets: this.#sockets,
+      });
+      return false;
+    }
+    this.#phase = "ready";
+    this.#stream.write(authOkAndReady());
+    return true;
+  }
+
+  #handleReady(): boolean {
+    const msg = readNextMessage(this.#buffer);
+    if (!msg) return false;
+    this.#buffer = msg.rest;
+    if (msg.type === "X") {
+      this.#stream.end();
+      return false;
+    }
+    if (msg.type === "S") this.#respondToSync();
+    return true;
+  }
+
+  #respondToSync(): void {
+    this.#stats.queriesReceived += 1;
+    const sendRow = (): void => {
+      if (!this.#stream.destroyed) this.#stream.write(insertReturningRowResponse());
+    };
+    if (!this.#options.beforeQuery) {
+      sendRow();
+      return;
+    }
+    void this.#options.beforeQuery().then(sendRow, () => this.#stream.destroy());
+  }
+}
+
+function attachSslNegotiator(
+  rawSocket: net.Socket,
+  options: PgTlsServerOptions,
+  stats: ServerStats,
+  sockets: Set<net.Socket>,
+): void {
+  let initialBuffer = Buffer.alloc(0);
+  const onInitialData = (chunk: Buffer): void => {
+    initialBuffer = Buffer.concat([initialBuffer, chunk]);
+    if (initialBuffer.length < 8) return;
+    rawSocket.off("data", onInitialData);
+    const isSslRequest = initialBuffer.readInt32BE(0) === 8 && initialBuffer.readInt32BE(4) === PG_SSL_REQUEST_CODE;
+    if (!isSslRequest) {
+      rawSocket.end();
+      return;
+    }
+    stats.sslRequests += 1;
+    if (options.tls === "refuse") {
+      rawSocket.write("N");
+      rawSocket.end();
+      return;
+    }
+    rawSocket.write("S");
+    const tlsSocket = new tls.TLSSocket(rawSocket, { isServer: true, key: options.tls.key, cert: options.tls.cert });
+    sockets.add(tlsSocket);
+    tlsSocket.on("close", () => sockets.delete(tlsSocket));
+    tlsSocket.on("error", () => {});
+    tlsSocket.on("secure", () => {
+      stats.tlsHandshakesSucceeded += 1;
+    });
+    new PgTlsSession({
+      stream: tlsSocket,
+      options,
+      stats,
+      sockets,
+      prebuffered: initialBuffer.subarray(8),
+    });
+  };
+  rawSocket.on("data", onInitialData);
+}
+
 export async function startPgTlsServer(options: PgTlsServerOptions): Promise<PgTlsServerHandle> {
   const listenHost = options.host ?? "127.0.0.1";
   const sockets = new Set<net.Socket>();
-  const state = {
+  const stats: ServerStats = {
     sslRequests: 0,
     tlsHandshakesSucceeded: 0,
     startupMessages: 0,
-    receivedTokens: [] as string[],
+    receivedTokens: [],
     queriesReceived: 0,
+    connectionCounter: 0,
   };
-  let connectionCounter = 0;
 
   const server = net.createServer((rawSocket) => {
     sockets.add(rawSocket);
     rawSocket.on("close", () => sockets.delete(rawSocket));
     rawSocket.on("error", () => {});
-
-    let initialBuffer = Buffer.alloc(0);
-
-    const onInitialData = (chunk: Buffer): void => {
-      initialBuffer = Buffer.concat([initialBuffer, chunk]);
-      if (initialBuffer.length < 8) return;
-      const len = initialBuffer.readInt32BE(0);
-      const code = initialBuffer.readInt32BE(4);
-      if (len === 8 && code === PG_SSL_REQUEST_CODE) {
-        state.sslRequests += 1;
-        rawSocket.off("data", onInitialData);
-        const remaining = initialBuffer.subarray(8);
-        if (options.tls === "refuse") {
-          rawSocket.write("N");
-          rawSocket.end();
-          return;
-        }
-        rawSocket.write("S");
-        const tlsSocket = new tls.TLSSocket(rawSocket, {
-          isServer: true,
-          key: options.tls.key,
-          cert: options.tls.cert,
-        });
-        sockets.add(tlsSocket);
-        tlsSocket.on("close", () => sockets.delete(tlsSocket));
-        tlsSocket.on("error", () => {});
-        tlsSocket.on("secure", () => {
-          state.tlsHandshakesSucceeded += 1;
-        });
-        handlePostTls(tlsSocket, remaining);
-      } else {
-        // Plaintext startup without SSLRequest: reject immediately.
-        rawSocket.end();
-      }
-    };
-
-    rawSocket.on("data", onInitialData);
+    attachSslNegotiator(rawSocket, options, stats, sockets);
   });
-
-  function handlePostTls(stream: tls.TLSSocket, prebuffered: Buffer): void {
-    let phase: "startup" | "password" | "ready" | "proxied" = "startup";
-    let buffer: Buffer<ArrayBufferLike> = prebuffered;
-    let savedStartupFrame: Buffer = Buffer.alloc(0);
-
-    const processBuffer = (): void => {
-      while (phase !== "proxied") {
-        if (phase === "startup") {
-          if (buffer.length < 4) return;
-          const length = buffer.readInt32BE(0);
-          if (length < 8 || buffer.length < length) return;
-          savedStartupFrame = Buffer.from(buffer.subarray(0, length));
-          buffer = buffer.subarray(length);
-          state.startupMessages += 1;
-          phase = "password";
-          stream.write(authCleartextMessage());
-          continue;
-        }
-
-        if (phase === "password") {
-          const msg = readNextMessage(buffer);
-          if (!msg) return;
-          buffer = msg.rest;
-          if (msg.type !== "p") {
-            stream.end();
-            return;
-          }
-          const nulIndex = msg.payload.indexOf(0);
-          const token = (nulIndex >= 0 ? msg.payload.subarray(0, nulIndex) : msg.payload).toString("utf8");
-          connectionCounter += 1;
-          state.receivedTokens.push(token);
-          const accepted = options.acceptToken ? options.acceptToken(token, connectionCounter) : true;
-          if (!accepted) {
-            stream.write(authFailedErrorResponse());
-            stream.end();
-            return;
-          }
-          if (options.upstreamUrl !== undefined) {
-            phase = "proxied";
-            bridgeToUpstream(stream, options.upstreamUrl, savedStartupFrame, buffer);
-            return;
-          }
-          phase = "ready";
-          stream.write(authOkAndReady());
-          continue;
-        }
-
-        const msg = readNextMessage(buffer);
-        if (!msg) return;
-        buffer = msg.rest;
-        if (msg.type === "X") {
-          stream.end();
-          return;
-        }
-        if (msg.type === "S") {
-          state.queriesReceived += 1;
-          const respond = (): void => {
-            if (!stream.destroyed) {
-              stream.write(insertReturningRowResponse());
-            }
-          };
-          if (options.beforeQuery) {
-            void options.beforeQuery().then(respond, () => stream.destroy());
-          } else {
-            respond();
-          }
-        }
-      }
-    };
-
-    stream.on("data", (chunk: Buffer) => {
-      if (phase === "proxied") return;
-      buffer = Buffer.concat([buffer, chunk]);
-      processBuffer();
-    });
-    if (buffer.length > 0) processBuffer();
-  }
-
-  function bridgeToUpstream(
-    clientStream: tls.TLSSocket,
-    upstreamUrl: string,
-    startupFrame: Buffer,
-    trailing: Buffer,
-  ): void {
-    const parsed = new URL(upstreamUrl);
-    const upstream = net.connect({
-      host: parsed.hostname,
-      port: Number(parsed.port || "5432"),
-    });
-    sockets.add(upstream);
-    upstream.on("close", () => sockets.delete(upstream));
-    upstream.on("error", () => clientStream.destroy());
-    clientStream.on("error", () => upstream.destroy());
-    clientStream.on("close", () => upstream.destroy());
-    upstream.on("connect", () => {
-      upstream.write(startupFrame);
-      if (trailing.length > 0) upstream.write(trailing);
-      clientStream.pipe(upstream);
-      upstream.pipe(clientStream);
-    });
-  }
 
   await new Promise<void>((resolveListen, rejectListen) => {
     server.once("error", rejectListen);
@@ -404,21 +456,11 @@ export async function startPgTlsServer(options: PgTlsServerOptions): Promise<PgT
   return {
     host: listenHost,
     port: address.port,
-    get sslRequests() {
-      return state.sslRequests;
-    },
-    get tlsHandshakesSucceeded() {
-      return state.tlsHandshakesSucceeded;
-    },
-    get startupMessages() {
-      return state.startupMessages;
-    },
-    get receivedTokens() {
-      return [...state.receivedTokens];
-    },
-    get queriesReceived() {
-      return state.queriesReceived;
-    },
+    get sslRequests() { return stats.sslRequests; },
+    get tlsHandshakesSucceeded() { return stats.tlsHandshakesSucceeded; },
+    get startupMessages() { return stats.startupMessages; },
+    get receivedTokens() { return [...stats.receivedTokens]; },
+    get queriesReceived() { return stats.queriesReceived; },
     async close() {
       for (const socket of sockets) socket.destroy();
       await new Promise<void>((resolveClose) => server.close(() => resolveClose()));

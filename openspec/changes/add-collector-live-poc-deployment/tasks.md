@@ -188,10 +188,11 @@
   dependencies)` to `@aws-sdk/rds-signer` per new connection with `maxLifetimeSeconds` capped strictly below 900s
   (default `600`s) and `verify-full` TLS 1.2+ (`rejectUnauthorized: true`, explicit `ca`), and added pure
   `loadDatabaseConfig(env)` refusing `COLLECTOR_DB_MODE=local` with `COLLECTOR_ENV=live` and rejecting password-bearing
-  env/config paths in live/IAM mode (minor choices recorded in `design.md` D5). Tests `T1`–`T8` in
-  `tests/postgres-connection.test.ts` fail against merge base `origin/main` (`8c0a01230bab`) and pass on the P5 branch
-  (50/50 runtime tests on `postgres:17`, `98.46%` lines / `93.30%` branches / `97.62%` funcs; packed-install consumer
-  loads the bundled RDS CA; `npm audit --omit=dev` reports `0` vulnerabilities).
+  env/config paths in live/IAM mode (minor choices recorded in `design.md` D5). Tests `T1`–`T8` (`T1`–`T3`, `T4`,
+  `T5a`–`T5e`, `T6`, `T7a`–`T7b`, `T8`) in `tests/postgres-connection.test.ts` fail against merge base `origin/main`
+  (`8c0a01230bab`) and pass on the P5 branch (55/55 runtime tests on `postgres:17`, `98.55%` lines / `92.82%` branches /
+  `97.87%` funcs; packed-install consumer loads the bundled RDS CA; `npm audit --omit=dev` reports `0`
+  vulnerabilities).
 - [x] 2.8 Update `CLAUDE.md`, `AGENTS.md`, `.hermes.md`, `README.md` and `SECURITY.md` wherever they state the workspace count, the
   collector's storage boundary, or that no real-user data is processed. Verify that `test:coherence` and the package-discovery check both pass.
 

@@ -27,10 +27,11 @@ import {
   DatabaseConfigurationError,
   createPostgresStorage,
   loadDatabaseConfig,
+  type CollectorEnvironment,
   type PostgresStorageConfig,
   type RdsAuthTokenSigner,
 } from "../dist/index.js";
-import { createTestPki, startPgTlsServer } from "./support/pg-tls-server.js";
+import { createTestPki, startPgTlsServer, type PgTlsServerOptions } from "./support/pg-tls-server.js";
 import {
   POSTGRES_SKIP,
   WRITER_ROLE,
@@ -78,6 +79,61 @@ function countingSigner(prefix = "iam-token"): {
       return [...issued];
     },
   };
+}
+
+interface TlsRefusalProbe {
+  readonly serverOptions: PgTlsServerOptions;
+  readonly clientHost?: string;
+  readonly environment?: CollectorEnvironment;
+  readonly caPem?: string;
+  readonly omitSigner?: boolean;
+}
+
+async function assertTlsRefusedBeforeWrite(probe: TlsRefusalProbe): Promise<void> {
+  const server = await startPgTlsServer(probe.serverOptions);
+  const signerState = countingSigner();
+  const storage = createPostgresStorage(
+    {
+      ...(probe.environment !== undefined ? { environment: probe.environment } : {}),
+      mode: "iam",
+      host: probe.clientHost ?? server.host,
+      port: server.port,
+      database: "audit",
+      user: "collector_writer",
+      region: "us-east-1",
+      ...(probe.caPem !== undefined ? { caPem: probe.caPem } : {}),
+    },
+    probe.omitSigner ? undefined : { signer: signerState.signer },
+  );
+  try {
+    assert.deepEqual(await storage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
+    assert.equal(server.sslRequests, 1);
+    assert.equal(server.startupMessages, 0, "no startup message may be sent over unverified TLS");
+    assert.equal(server.queriesReceived, 0, "no write may be attempted over unverified TLS");
+    assert.equal(signerState.calls, 0, "no IAM token may be requested when TLS fails");
+  } finally {
+    await storage.close();
+    await server.close();
+  }
+}
+
+async function withEnvOverrides(
+  overrides: Readonly<Record<string, string>>,
+  run: () => Promise<void>,
+): Promise<void> {
+  const previous = new Map<string, string | undefined>();
+  for (const [key, value] of Object.entries(overrides)) {
+    previous.set(key, process.env[key]);
+    process.env[key] = value;
+  }
+  try {
+    await run();
+  } finally {
+    for (const [key, value] of previous.entries()) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
 }
 
 const VALID_LIVE_ENV: Readonly<Record<string, string>> = {
@@ -135,7 +191,6 @@ describe("database configuration and live/local mode guards", () => {
     assert.equal("connectionString" in loaded.value, false);
     assert.equal("caPem" in loaded.value, false);
 
-    // Any password-bearing env variable in live mode is rejected.
     for (const forbidden of [
       { COLLECTOR_DB_URL: "postgres://u:secret-pw@host:5432/db" },
       { COLLECTOR_DB_PASSWORD: "secret-password-sentinel" },
@@ -151,7 +206,6 @@ describe("database configuration and live/local mode guards", () => {
       }
     }
 
-    // Direct callers cannot smuggle password, connectionString, or caPem into live IAM config.
     const baseIam: PostgresStorageConfig = {
       environment: "live",
       mode: "iam",
@@ -190,7 +244,6 @@ describe("database configuration and live/local mode guards", () => {
       });
     }
 
-    // COLLECTOR_AWS_REGION overrides AWS_REGION; custom maxLifetimeSeconds < 900 accepted.
     const withRegionOverride = loadDatabaseConfig({
       ...VALID_LIVE_ENV,
       COLLECTOR_DB_MODE: "iam",
@@ -203,7 +256,6 @@ describe("database configuration and live/local mode guards", () => {
       assert.equal(withRegionOverride.value.maxLifetimeSeconds, 480);
     }
 
-    // Missing/unknown COLLECTOR_ENV, unknown mode, lifetime >= 900 or <= 0, invalid port/URL all fail closed.
     const invalidCases: ReadonlyArray<Readonly<Record<string, string | undefined>>> = [
       { COLLECTOR_DB_MODE: "local", COLLECTOR_DB_URL: "postgres://u@127.0.0.1/d" },
       { ...VALID_LIVE_ENV, COLLECTOR_ENV: "staging" },
@@ -223,11 +275,9 @@ describe("database configuration and live/local mode guards", () => {
       { COLLECTOR_ENV: "local", COLLECTOR_DB_MODE: "local" },
     ];
     for (const env of invalidCases) {
-      const result = loadDatabaseConfig(env);
-      assert.equal(result.ok, false, `expected invalid env to fail: ${JSON.stringify(env)}`);
+      assert.equal(loadDatabaseConfig(env).ok, false, `expected invalid env to fail: ${JSON.stringify(env)}`);
     }
 
-    // Direct createPostgresStorage also rejects invalid IAM/local fields and lifetime >= 15 minutes (900s).
     const invalidConfigs: ReadonlyArray<PostgresStorageConfig> = [
       { mode: "iam", host: "127.0.0.1", port: 5432, database: "audit", user: "collector_writer", region: "us-east-1", maxLifetimeSeconds: 900 },
       { mode: "iam", host: "127.0.0.1", port: 5432, database: "audit", user: "collector_writer", region: "us-east-1", maxLifetimeSeconds: 0 },
@@ -251,165 +301,31 @@ describe("database TLS verification and IAM token lifecycle", () => {
   const pki = createTestPki();
   test.after(() => pki.dispose());
 
-  test("T4 bundled RDS CA refuses a non-RDS certificate before any write or token request", async () => {
-    const server = await startPgTlsServer({ tls: pki.validIpCert });
-    const signerState = countingSigner();
-    // No `caPem` override: uses the real bundled AWS RDS global CA bundle.
-    const storage = createPostgresStorage(
-      {
-        environment: "live",
-        mode: "iam",
-        host: server.host,
-        port: server.port,
-        database: "audit",
-        user: "collector_writer",
-        region: "us-east-1",
-      },
-      { signer: signerState.signer },
-    );
-    try {
-      const result = await storage.put(TENANT_ALPHA, sampleRecord());
-      assert.deepEqual(result, { kind: "failed", reason: "backend" });
-      assert.equal(server.sslRequests, 1);
-      assert.equal(server.startupMessages, 0, "no startup message may be sent over unverified TLS");
-      assert.equal(server.queriesReceived, 0, "no write may be attempted over unverified TLS");
-      assert.equal(signerState.calls, 0, "no IAM token may be requested when TLS fails");
-    } finally {
-      await storage.close();
-      await server.close();
-    }
-  });
+  test("T4 bundled RDS CA refuses a non-RDS certificate before any write or token request", () =>
+    assertTlsRefusedBeforeWrite({ serverOptions: { tls: pki.validIpCert }, environment: "live" }));
 
-  test("T5 untrusted CA, mismatched DNS/IP hostname, and unencrypted server are all refused before any write", async () => {
-    // 1. Untrusted CA (server presents cert from untrustedCa, client trusts trustedCa)
-    const untrustedServer = await startPgTlsServer({ tls: pki.untrustedCert });
-    const untrustedSigner = countingSigner();
-    const untrustedStorage = createPostgresStorage(
-      {
-        mode: "iam",
-        host: untrustedServer.host,
-        port: untrustedServer.port,
-        database: "audit",
-        user: "collector_writer",
-        region: "us-east-1",
-        caPem: pki.trustedCaPem,
-      },
-      { signer: untrustedSigner.signer },
-    );
-    try {
-      assert.deepEqual(await untrustedStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
-      assert.equal(untrustedServer.queriesReceived, 0);
-      assert.equal(untrustedSigner.calls, 0);
-    } finally {
-      await untrustedStorage.close();
-      await untrustedServer.close();
-    }
+  test("T5a untrusted CA is refused before any write or token request", () =>
+    assertTlsRefusedBeforeWrite({ serverOptions: { tls: pki.untrustedCert }, caPem: pki.trustedCaPem }));
 
-    // 2. Mismatched hostname on DNS name `localhost` (cert signed by trustedCa, SAN DNS:wrong-db.rds.internal)
+  test("T5b mismatched DNS host name is refused before any write or token request", async () => {
     const localhostAddr = (await lookup("localhost")).address;
-    const mismatchServer = await startPgTlsServer({ host: localhostAddr, tls: pki.mismatchedHostCert });
-    const mismatchSigner = countingSigner();
-    const mismatchStorage = createPostgresStorage(
-      {
-        mode: "iam",
-        host: "localhost",
-        port: mismatchServer.port,
-        database: "audit",
-        user: "collector_writer",
-        region: "us-east-1",
-        caPem: pki.trustedCaPem,
-      },
-      { signer: mismatchSigner.signer },
-    );
-    try {
-      assert.deepEqual(await mismatchStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
-      assert.equal(mismatchServer.startupMessages, 0);
-      assert.equal(mismatchServer.queriesReceived, 0);
-      assert.equal(mismatchSigner.calls, 0);
-    } finally {
-      await mismatchStorage.close();
-      await mismatchServer.close();
-    }
-
-    // 2b. Mismatched IP address (cert signed by trustedCa, SAN DNS:wrong-db.rds.internal, connecting to 127.0.0.1)
-    const ipMismatchServer = await startPgTlsServer({ tls: pki.mismatchedHostCert });
-    const ipMismatchSigner = countingSigner();
-    const ipMismatchStorage = createPostgresStorage(
-      {
-        mode: "iam",
-        host: ipMismatchServer.host,
-        port: ipMismatchServer.port,
-        database: "audit",
-        user: "collector_writer",
-        region: "us-east-1",
-        caPem: pki.trustedCaPem,
-      },
-      { signer: ipMismatchSigner.signer },
-    );
-    try {
-      assert.deepEqual(await ipMismatchStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
-      assert.equal(ipMismatchServer.startupMessages, 0);
-      assert.equal(ipMismatchServer.queriesReceived, 0);
-      assert.equal(ipMismatchSigner.calls, 0);
-    } finally {
-      await ipMismatchStorage.close();
-      await ipMismatchServer.close();
-    }
-
-    // 3. Unencrypted server (answers 'N' to SSLRequest), even if PGSSLMODE=disable or PGPASSWORD is set in process.env
-    const prevSslMode = process.env["PGSSLMODE"];
-    const prevPgPassword = process.env["PGPASSWORD"];
-    process.env["PGSSLMODE"] = "disable";
-    process.env["PGPASSWORD"] = "leaked-env-password";
-    const plainServer = await startPgTlsServer({ tls: "refuse" });
-    const plainSigner = countingSigner();
-    const plainStorage = createPostgresStorage(
-      {
-        mode: "iam",
-        host: plainServer.host,
-        port: plainServer.port,
-        database: "audit",
-        user: "collector_writer",
-        region: "us-east-1",
-        caPem: pki.trustedCaPem,
-      },
-      { signer: plainSigner.signer },
-    );
-    try {
-      assert.deepEqual(await plainStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
-      assert.equal(plainServer.sslRequests, 1);
-      assert.equal(plainServer.queriesReceived, 0);
-      assert.equal(plainSigner.calls, 0);
-    } finally {
-      if (prevSslMode === undefined) delete process.env["PGSSLMODE"];
-      else process.env["PGSSLMODE"] = prevSslMode;
-      if (prevPgPassword === undefined) delete process.env["PGPASSWORD"];
-      else process.env["PGPASSWORD"] = prevPgPassword;
-      await plainStorage.close();
-      await plainServer.close();
-    }
-
-    // 4. Default @aws-sdk/rds-signer wiring (no injected signer) with bundled RDS CA still refuses untrusted certs before any write.
-    const defaultSignerServer = await startPgTlsServer({ tls: pki.validIpCert });
-    const defaultSignerStorage = createPostgresStorage({
-      environment: "live",
-      mode: "iam",
-      host: defaultSignerServer.host,
-      port: defaultSignerServer.port,
-      database: "audit",
-      user: "collector_writer",
-      region: "us-east-1",
+    await assertTlsRefusedBeforeWrite({
+      serverOptions: { host: localhostAddr, tls: pki.mismatchedHostCert },
+      clientHost: "localhost",
+      caPem: pki.trustedCaPem,
     });
-    try {
-      assert.deepEqual(await defaultSignerStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
-      assert.equal(defaultSignerServer.sslRequests, 1);
-      assert.equal(defaultSignerServer.startupMessages, 0);
-      assert.equal(defaultSignerServer.queriesReceived, 0);
-    } finally {
-      await defaultSignerStorage.close();
-      await defaultSignerServer.close();
-    }
   });
+
+  test("T5c mismatched IP address is refused before any write or token request", () =>
+    assertTlsRefusedBeforeWrite({ serverOptions: { tls: pki.mismatchedHostCert }, caPem: pki.trustedCaPem }));
+
+  test("T5d unencrypted server is refused even when PGSSLMODE=disable and PGPASSWORD are set", () =>
+    withEnvOverrides({ PGSSLMODE: "disable", PGPASSWORD: "leaked-env-password" }, () =>
+      assertTlsRefusedBeforeWrite({ serverOptions: { tls: "refuse" }, caPem: pki.trustedCaPem }),
+    ));
+
+  test("T5e default @aws-sdk/rds-signer wiring enforces bundled RDS CA before any write", () =>
+    assertTlsRefusedBeforeWrite({ serverOptions: { tls: pki.validIpCert }, environment: "live", omitSigner: true }));
 
   test("T6 one fresh IAM token is requested per new connection, reused while pooled, and refreshed after lifetime expiry", async () => {
     const localhostAddr = (await lookup("localhost")).address;
@@ -445,7 +361,6 @@ describe("database TLS verification and IAM token lifecycle", () => {
       { signer: signerState.signer },
     );
     try {
-      // Two concurrent writes open two pooled connections -> exactly two tokens.
       const [first, second] = await Promise.all([
         storage.put(TENANT_ALPHA, sampleRecord()),
         storage.put(TENANT_ALPHA, sampleRecord()),
@@ -455,11 +370,9 @@ describe("database TLS verification and IAM token lifecycle", () => {
       assert.equal(signerState.calls, 2);
       assert.deepEqual(server.receivedTokens, ["rds-iam-token-1", "rds-iam-token-2"]);
 
-      // A third write reuses an existing pooled connection -> no extra token yet.
       assert.deepEqual(await storage.put(TENANT_ALPHA, sampleRecord()), { kind: "written" });
       assert.equal(signerState.calls, 2);
 
-      // Once maxLifetimeSeconds (1s) elapses, pooled connections expire and a new write requests a fresh token.
       await delay(1_200);
       assert.deepEqual(await storage.put(TENANT_ALPHA, sampleRecord()), { kind: "written" });
       assert.equal(signerState.calls, 3);
@@ -471,11 +384,8 @@ describe("database TLS verification and IAM token lifecycle", () => {
     }
   });
 
-  test("T7 a refused IAM token or failing signer reports definite failure, never indeterminate", async () => {
-    const server = await startPgTlsServer({
-      tls: pki.validIpCert,
-      acceptToken: () => false,
-    });
+  test("T7a a refused IAM token reports definite failure, never indeterminate", async () => {
+    const server = await startPgTlsServer({ tls: pki.validIpCert, acceptToken: () => false });
     const signerState = countingSigner("rejected-token");
     const storage = createPostgresStorage(
       {
@@ -497,53 +407,33 @@ describe("database TLS verification and IAM token lifecycle", () => {
       await storage.close();
       await server.close();
     }
+  });
 
-    // Signer throwing or returning an empty token fails closed cleanly.
-    const okServer = await startPgTlsServer({ tls: pki.validIpCert });
-    const failingStorage = createPostgresStorage(
-      {
-        mode: "iam",
-        host: okServer.host,
-        port: okServer.port,
-        database: "audit",
-        user: "collector_writer",
-        region: "us-east-1",
-        caPem: pki.trustedCaPem,
-      },
-      {
-        signer: {
-          async getAuthToken(): Promise<string> {
-            throw new Error("irsa credential fetch failed");
-          },
-        },
-      },
-    );
-    const emptyTokenStorage = createPostgresStorage(
-      {
-        mode: "iam",
-        host: okServer.host,
-        port: okServer.port,
-        database: "audit",
-        user: "collector_writer",
-        region: "us-east-1",
-        caPem: pki.trustedCaPem,
-      },
-      {
-        signer: {
-          async getAuthToken(): Promise<string> {
-            return "";
-          },
-        },
-      },
-    );
+  test("T7b a throwing or empty-token signer reports definite failure, never indeterminate", async () => {
+    const server = await startPgTlsServer({ tls: pki.validIpCert });
+    const base = {
+      mode: "iam" as const,
+      host: server.host,
+      port: server.port,
+      database: "audit",
+      user: "collector_writer",
+      region: "us-east-1",
+      caPem: pki.trustedCaPem,
+    };
+    const throwingStorage = createPostgresStorage(base, {
+      signer: { getAuthToken: async () => { throw new Error("irsa credential fetch failed"); } },
+    });
+    const emptyStorage = createPostgresStorage(base, {
+      signer: { getAuthToken: async () => "" },
+    });
     try {
-      assert.deepEqual(await failingStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
-      assert.deepEqual(await emptyTokenStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
-      assert.equal(okServer.queriesReceived, 0);
+      assert.deepEqual(await throwingStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
+      assert.deepEqual(await emptyStorage.put(TENANT_ALPHA, sampleRecord()), { kind: "failed", reason: "backend" });
+      assert.equal(server.queriesReceived, 0);
     } finally {
-      await failingStorage.close();
-      await emptyTokenStorage.close();
-      await okServer.close();
+      await throwingStorage.close();
+      await emptyStorage.close();
+      await server.close();
     }
   });
 

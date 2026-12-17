@@ -66,14 +66,36 @@ export type LoadDatabaseConfigResult =
   | { readonly ok: true; readonly value: PostgresStorageConfig }
   | { readonly ok: false; readonly error: DatabaseConfigurationError };
 
+interface IntegerBounds {
+  readonly min: number;
+  readonly max: number;
+  readonly fallback: number;
+  readonly label: string;
+}
+
+type EnvMap = Readonly<Record<string, string | undefined>>;
+
 const DEFAULT_MAX_CONNECTIONS = 4;
 const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
 const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
 const DEFAULT_KEEPALIVE_INITIAL_DELAY_MS = 5_000;
-const DEFAULT_PG_PORT = 5432;
-const DEFAULT_IAM_MAX_LIFETIME_SECONDS = 600;
-const IAM_TOKEN_VALIDITY_SECONDS = 900;
 const POSITIVE_INTEGER = /^[0-9]+$/;
+
+const PORT_BOUNDS: IntegerBounds = {
+  min: 1,
+  max: 65_535,
+  fallback: 5432,
+  label: "COLLECTOR_DB_PORT",
+};
+
+const LIFETIME_BOUNDS: IntegerBounds = {
+  min: 1,
+  max: 899,
+  fallback: 600,
+  label: "COLLECTOR_DB_MAX_LIFETIME_SECONDS",
+};
+
+const VALID_ENVIRONMENTS: ReadonlySet<string> = new Set(["live", "local"]);
 
 const FORBIDDEN_LIVE_ENV_KEYS: ReadonlyArray<string> = [
   "COLLECTOR_DB_URL",
@@ -86,39 +108,49 @@ const FORBIDDEN_IAM_CONFIG_KEYS: ReadonlyArray<string> = [
   "connectionString",
 ];
 
+const REQUIRED_IAM_FIELDS: ReadonlyArray<readonly [keyof IamPostgresStorageConfig, string]> = [
+  ["host", "host"],
+  ["database", "database"],
+  ["user", "user"],
+  ["region", "region"],
+];
+
 function configError(message: string): DatabaseConfigurationError {
   return new DatabaseConfigurationError(message);
 }
 
 function isNonEmptyValue(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && value.trim() === value && !value.includes("\0");
+  if (typeof value !== "string") return false;
+  if (value.length === 0) return false;
+  if (value.trim() !== value) return false;
+  return !value.includes("\0");
 }
 
-function parseIntegerInRange(raw: string | undefined, fallback: number, min: number, max: number, label: string): number {
-  if (raw === undefined) return fallback;
-  if (!POSITIVE_INTEGER.test(raw)) {
-    throw configError(`${label} must be an integer between ${min} and ${max}`);
-  }
-  const parsed = Number(raw);
-  if (!Number.isSafeInteger(parsed) || parsed < min || parsed > max) {
-    throw configError(`${label} must be an integer between ${min} and ${max}`);
-  }
-  return parsed;
-}
-
-function assertIntegerInRange(value: number, min: number, max: number, label: string): number {
-  if (!Number.isSafeInteger(value) || value < min || value > max) {
-    throw configError(`${label} must be an integer between ${min} and ${max}`);
-  }
+function assertBoundedInteger(value: number, bounds: IntegerBounds): number {
+  const message = `${bounds.label} must be an integer between ${bounds.min} and ${bounds.max}`;
+  if (!Number.isSafeInteger(value)) throw configError(message);
+  if (value < bounds.min) throw configError(message);
+  if (value > bounds.max) throw configError(message);
   return value;
 }
 
-function parseEnvironment(raw: string | undefined): CollectorEnvironment {
+function parseBoundedInteger(env: EnvMap, bounds: IntegerBounds): number {
+  const raw = env[bounds.label];
+  if (raw === undefined) return bounds.fallback;
+  if (!POSITIVE_INTEGER.test(raw)) {
+    throw configError(`${bounds.label} must be an integer between ${bounds.min} and ${bounds.max}`);
+  }
+  return assertBoundedInteger(Number(raw), bounds);
+}
+
+function parseEnvironment(env: EnvMap): CollectorEnvironment {
+  const raw = env["COLLECTOR_ENV"];
   if (raw === "live" || raw === "local") return raw;
   throw configError('COLLECTOR_ENV must be "live" or "local"');
 }
 
-function parseDatabaseMode(raw: string | undefined): DatabaseMode {
+function parseDatabaseMode(env: EnvMap): DatabaseMode {
+  const raw = env["COLLECTOR_DB_MODE"];
   if (raw === undefined || raw === "iam") return "iam";
   if (raw === "local") return "local";
   throw configError('COLLECTOR_DB_MODE must be "iam" or "local"');
@@ -140,7 +172,7 @@ function assertValidPostgresUrl(value: unknown): string {
   return value;
 }
 
-function assertNoForbiddenLiveEnv(env: Readonly<Record<string, string | undefined>>): void {
+function assertNoForbiddenLiveEnv(env: EnvMap): void {
   for (const key of FORBIDDEN_LIVE_ENV_KEYS) {
     if (env[key] !== undefined) {
       throw configError(`${key} is forbidden when COLLECTOR_ENV is "live" or COLLECTOR_DB_MODE is "iam"`);
@@ -148,7 +180,7 @@ function assertNoForbiddenLiveEnv(env: Readonly<Record<string, string | undefine
   }
 }
 
-function requireEnvField(env: Readonly<Record<string, string | undefined>>, key: string): string {
+function requireEnvField(env: EnvMap, key: string): string {
   const value = env[key];
   if (!isNonEmptyValue(value)) {
     throw configError(`${key} is required for IAM database login`);
@@ -156,45 +188,56 @@ function requireEnvField(env: Readonly<Record<string, string | undefined>>, key:
   return value;
 }
 
-function loadIamConfig(
-  env: Readonly<Record<string, string | undefined>>,
-  environment: CollectorEnvironment,
-): IamPostgresStorageConfig {
-  assertNoForbiddenLiveEnv(env);
-  const host = requireEnvField(env, "COLLECTOR_DB_HOST");
-  const port = parseIntegerInRange(env["COLLECTOR_DB_PORT"], DEFAULT_PG_PORT, 1, 65_535, "COLLECTOR_DB_PORT");
-  const database = requireEnvField(env, "COLLECTOR_DB_NAME");
-  const user = requireEnvField(env, "COLLECTOR_DB_USER");
+function resolveRegionFromEnv(env: EnvMap): string {
   const region = env["COLLECTOR_AWS_REGION"] ?? env["AWS_REGION"];
   if (!isNonEmptyValue(region)) {
     throw configError("COLLECTOR_AWS_REGION or AWS_REGION is required for IAM database login");
   }
-  const maxLifetimeSeconds = parseIntegerInRange(
-    env["COLLECTOR_DB_MAX_LIFETIME_SECONDS"],
-    DEFAULT_IAM_MAX_LIFETIME_SECONDS,
-    1,
-    IAM_TOKEN_VALIDITY_SECONDS - 1,
-    "COLLECTOR_DB_MAX_LIFETIME_SECONDS",
-  );
-  return { environment, mode: "iam", host, port, database, user, region, maxLifetimeSeconds };
+  return region;
 }
 
-export function loadDatabaseConfig(env: Readonly<Record<string, string | undefined>>): LoadDatabaseConfigResult {
+function loadIamConfig(env: EnvMap, environment: CollectorEnvironment): IamPostgresStorageConfig {
+  assertNoForbiddenLiveEnv(env);
+  return {
+    environment,
+    mode: "iam",
+    host: requireEnvField(env, "COLLECTOR_DB_HOST"),
+    port: parseBoundedInteger(env, PORT_BOUNDS),
+    database: requireEnvField(env, "COLLECTOR_DB_NAME"),
+    user: requireEnvField(env, "COLLECTOR_DB_USER"),
+    region: resolveRegionFromEnv(env),
+    maxLifetimeSeconds: parseBoundedInteger(env, LIFETIME_BOUNDS),
+  };
+}
+
+function loadLocalConfig(env: EnvMap, environment: CollectorEnvironment): LocalPostgresStorageConfig {
+  if (environment === "live") {
+    throw configError('COLLECTOR_DB_MODE="local" is refused when COLLECTOR_ENV="live"');
+  }
+  return {
+    environment,
+    mode: "local",
+    connectionString: assertValidPostgresUrl(env["COLLECTOR_DB_URL"]),
+  };
+}
+
+export function loadDatabaseConfig(env: EnvMap): LoadDatabaseConfigResult {
   try {
-    const environment = parseEnvironment(env["COLLECTOR_ENV"]);
-    const mode = parseDatabaseMode(env["COLLECTOR_DB_MODE"]);
-    if (mode === "local") {
-      if (environment === "live") {
-        throw configError('COLLECTOR_DB_MODE="local" is refused when COLLECTOR_ENV="live"');
-      }
-      const connectionString = assertValidPostgresUrl(env["COLLECTOR_DB_URL"]);
-      return { ok: true, value: { environment, mode: "local", connectionString } };
-    }
-    return { ok: true, value: loadIamConfig(env, environment) };
+    const environment = parseEnvironment(env);
+    const mode = parseDatabaseMode(env);
+    const value = mode === "local" ? loadLocalConfig(env, environment) : loadIamConfig(env, environment);
+    return { ok: true, value };
   } catch (error) {
     const configErr =
       error instanceof DatabaseConfigurationError ? error : configError("invalid database configuration");
     return { ok: false, error: configErr };
+  }
+}
+
+function assertValidEnvironment(config: PostgresStorageConfig): void {
+  if (config.environment === undefined) return;
+  if (!VALID_ENVIRONMENTS.has(config.environment)) {
+    throw configError('environment must be "live" or "local"');
   }
 }
 
@@ -207,10 +250,16 @@ function assertNoForbiddenIamKeys(config: IamPostgresStorageConfig): void {
   }
 }
 
-function resolveCaPem(config: IamPostgresStorageConfig): string {
-  if (config.caPem === undefined) {
-    return loadBundledRdsCaPem();
+function assertRequiredIamFields(config: IamPostgresStorageConfig): void {
+  for (const [field, label] of REQUIRED_IAM_FIELDS) {
+    if (!isNonEmptyValue(config[field])) {
+      throw configError(`IAM database configuration requires a non-empty ${label}`);
+    }
   }
+}
+
+function resolveCaPem(config: IamPostgresStorageConfig): string {
+  if (config.caPem === undefined) return loadBundledRdsCaPem();
   if (config.environment === "live") {
     throw configError('custom caPem is refused when environment is "live"; the bundled RDS CA is required');
   }
@@ -230,22 +279,27 @@ function resolveSigner(config: IamPostgresStorageConfig, dependencies?: Postgres
   });
 }
 
+function createTokenPasswordProvider(tokenSigner: RdsAuthTokenSigner): () => Promise<string> {
+  return async () => {
+    const token = await tokenSigner.getAuthToken();
+    if (typeof token !== "string" || token.length === 0) {
+      throw new Error("RDS IAM signer returned an empty authentication token");
+    }
+    return token;
+  };
+}
+
 function buildIamPoolConfig(
   config: IamPostgresStorageConfig,
   common: pg.PoolConfig,
   dependencies?: PostgresStorageDependencies,
 ): pg.PoolConfig {
   assertNoForbiddenIamKeys(config);
-  if (!isNonEmptyValue(config.host)) throw configError("IAM database configuration requires a non-empty host");
-  if (!isNonEmptyValue(config.database)) throw configError("IAM database configuration requires a non-empty database");
-  if (!isNonEmptyValue(config.user)) throw configError("IAM database configuration requires a non-empty user");
-  if (!isNonEmptyValue(config.region)) throw configError("IAM database configuration requires a non-empty region");
-  const port = assertIntegerInRange(config.port, 1, 65_535, "port");
-  const maxLifetimeSeconds = assertIntegerInRange(
-    config.maxLifetimeSeconds ?? DEFAULT_IAM_MAX_LIFETIME_SECONDS,
-    1,
-    IAM_TOKEN_VALIDITY_SECONDS - 1,
-    "maxLifetimeSeconds",
+  assertRequiredIamFields(config);
+  const port = assertBoundedInteger(config.port, PORT_BOUNDS);
+  const maxLifetimeSeconds = assertBoundedInteger(
+    config.maxLifetimeSeconds ?? LIFETIME_BOUNDS.fallback,
+    LIFETIME_BOUNDS,
   );
   const ca = resolveCaPem(config);
   const tokenSigner = resolveSigner(config, dependencies);
@@ -263,40 +317,31 @@ function buildIamPoolConfig(
       ca,
       minVersion: "TLSv1.2",
     },
-    password: async () => {
-      const token = await tokenSigner.getAuthToken();
-      if (typeof token !== "string" || token.length === 0) {
-        throw new Error("RDS IAM signer returned an empty authentication token");
-      }
-      return token;
-    },
+    password: createTokenPasswordProvider(tokenSigner),
   };
 }
 
-function assertValidEnvironment(environment: CollectorEnvironment | undefined): void {
-  if (environment !== undefined && environment !== "live" && environment !== "local") {
-    throw configError('environment must be "live" or "local"');
-  }
-}
-
-export function buildPoolConfig(
-  config: PostgresStorageConfig,
-  dependencies?: PostgresStorageDependencies,
-): pg.PoolConfig {
-  assertValidEnvironment(config.environment);
-  const common: pg.PoolConfig = {
+function buildCommonPoolConfig(config: PostgresStorageConfig): pg.PoolConfig {
+  return {
     max: config.maxConnections ?? DEFAULT_MAX_CONNECTIONS,
     connectionTimeoutMillis: config.connectionTimeoutMillis ?? DEFAULT_CONNECTION_TIMEOUT_MS,
     query_timeout: config.queryTimeoutMillis ?? DEFAULT_QUERY_TIMEOUT_MS,
     keepAlive: true,
     keepAliveInitialDelayMillis: config.keepAliveInitialDelayMillis ?? DEFAULT_KEEPALIVE_INITIAL_DELAY_MS,
   };
+}
+
+export function buildPoolConfig(
+  config: PostgresStorageConfig,
+  dependencies?: PostgresStorageDependencies,
+): pg.PoolConfig {
+  assertValidEnvironment(config);
+  const common = buildCommonPoolConfig(config);
   if (config.mode === "local") {
     if (config.environment === "live") {
       throw configError('local database mode is refused when environment is "live"');
     }
-    const connectionString = assertValidPostgresUrl(config.connectionString);
-    return { ...common, connectionString };
+    return { ...common, connectionString: assertValidPostgresUrl(config.connectionString) };
   }
   if (config.mode !== "iam") {
     throw configError('database mode must be "iam" or "local"');
