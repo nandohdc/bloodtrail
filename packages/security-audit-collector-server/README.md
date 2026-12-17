@@ -8,13 +8,18 @@ ingress, the API-key authenticator, the image and the manifests. The library sta
 
 ## Storage
 
-`createPostgresStorage(config)` returns the collector's storage port over PostgreSQL 17, plus `close()`. It keeps
-the embedded SQLite backend's semantics, and one conformance suite runs every port case against both backends.
+`createPostgresStorage(config, dependencies)` returns the collector's storage port over PostgreSQL 17, plus `close()`.
+It keeps the embedded SQLite backend's semantics, and one conformance suite runs every port case against both backends.
 
 - A write is `failed` only when PostgreSQL guarantees it had no effect. Anything else after the write was sent,
   including a dropped connection, is `indeterminate`.
-- Local mode takes a connection string with a static credential and no TLS. It is for the CI container and the
-  local PoC only. IAM login with verified TLS arrives with task 2.7.
+- **IAM mode (`mode: "iam"`):** authenticates each new pooled connection with a short-lived IAM token from
+  `@aws-sdk/rds-signer`, caps pooled connection lifetime strictly below the token's 15-minute (900-second) validity
+  (default `600` seconds), and verifies the server certificate and host name (`verify-full`, TLS 1.2+) against the
+  bundled AWS RDS global CA (`certs/rds-global-bundle.pem`).
+- **Local mode (`mode: "local"`):** takes a connection string with a static credential and no TLS for the CI container
+  and the local PoC only. `loadDatabaseConfig(env)` and `createPostgresStorage(config)` refuse local mode whenever
+  `COLLECTOR_ENV=live`, and no database password or connection URL is accepted in any live configuration path.
 
 `migrate(client, { writerRole })` creates `audit_records` and grants the writer role `SELECT` and `INSERT` only,
 revoking anything else on every run. The Kubernetes Job runs it once as the migrator role, before the server

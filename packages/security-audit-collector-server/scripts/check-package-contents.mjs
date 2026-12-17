@@ -18,10 +18,15 @@ const collectorRoot = resolve(packageRoot, "../security-audit-collector");
 const REQUIRED_FILES = [
   "package.json",
   "README.md",
+  "certs/rds-global-bundle.pem",
   "dist/index.js",
   "dist/index.d.ts",
+  "dist/postgres-connection.js",
+  "dist/postgres-connection.d.ts",
   "dist/postgres-storage.js",
   "dist/postgres-storage.d.ts",
+  "dist/rds-ca.js",
+  "dist/rds-ca.d.ts",
   "dist/migrate.js",
   "dist/migrate.d.ts",
 ];
@@ -87,7 +92,12 @@ try {
     [
       "--input-type=module",
       "-e",
-      "const m = await import('@bloodtrail/security-audit-collector-server'); if (typeof m.createPostgresStorage !== 'function' || typeof m.migrate !== 'function') process.exit(1);",
+      [
+        "const m = await import('@bloodtrail/security-audit-collector-server');",
+        "if (typeof m.createPostgresStorage !== 'function' || typeof m.migrate !== 'function' || typeof m.loadDatabaseConfig !== 'function') process.exit(1);",
+        "const s = m.createPostgresStorage({ environment: 'live', mode: 'iam', host: 'collector.example.rds.amazonaws.com', port: 5432, database: 'audit', user: 'collector_writer', region: 'us-east-1' });",
+        "await s.close();",
+      ].join(" "),
     ],
     { cwd: consumer, capture: true },
   );

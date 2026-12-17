@@ -22,6 +22,7 @@
   },
   "files": [
     "dist",
+    "certs",
     "README.md"
   ],
   "scripts": {
