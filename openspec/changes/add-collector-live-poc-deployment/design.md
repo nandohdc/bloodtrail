@@ -183,6 +183,29 @@ PostgreSQL storage and migration, minor choices made under #979:
   container and LocalStack. Startup refuses `COLLECTOR_DB_MODE=local` together with
   `COLLECTOR_ENV=live`.
 
+Database connection layer, minor choices made under #980:
+- **Environment variables (`loadDatabaseConfig(env)`):** pure loader returning a closed result union. Reads
+  `COLLECTOR_ENV` (`"live"` or `"local"`, required) and `COLLECTOR_DB_MODE` (`"iam"` or `"local"`, defaults to
+  `"iam"`). In `"iam"` mode it reads `COLLECTOR_DB_HOST`, `COLLECTOR_DB_PORT` (default `5432`), `COLLECTOR_DB_NAME`,
+  `COLLECTOR_DB_USER`, `COLLECTOR_AWS_REGION` (falling back to `AWS_REGION`), and `COLLECTOR_DB_MAX_LIFETIME_SECONDS`
+  (integer `1..899`, default `600` seconds). In `"local"` mode (accepted only when `COLLECTOR_ENV="local"`) it reads
+  `COLLECTOR_DB_URL` (`postgres:` or `postgresql:`).
+- **Live-environment password and CA guards:** `loadDatabaseConfig` refuses `COLLECTOR_DB_URL`,
+  `COLLECTOR_DB_PASSWORD`, and `PGPASSWORD` whenever `COLLECTOR_ENV="live"` or `COLLECTOR_DB_MODE="iam"`.
+  `createPostgresStorage` enforces the same invariants directly: it refuses `environment: "live"` with
+  `mode: "local"`, refuses `password` or `connectionString` properties on IAM configs, and refuses custom `caPem`
+  overrides when `environment: "live"`. Error messages never echo credential values.
+- **Bundled RDS global CA and TLS parameters:** `packages/security-audit-collector-server/certs/rds-global-bundle.pem`
+  is the verbatim AWS RDS global CA bundle downloaded from
+  `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem` (`SHA-256`
+  `90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b`, download pre-approved on `2026-11-29T22:37:55Z`
+  in Claude Code session `fbc06a8f-dff5-40e6-b365-2567f93ccc26`, selected `"Pre-approve it (Recommended)"`) and
+  shipped in the package tarball. IAM connections pass explicit `ssl: { rejectUnauthorized: true, ca, minVersion:
+  "TLSv1.2" }` and `sslnegotiation: "postgres"` to `pg.Pool`, overriding any `PGSSLMODE` or `PGPASSWORD` environment
+  variables, and request a fresh IAM token via `@aws-sdk/rds-signer` (`Signer.getAuthToken()`) per new connection.
+- **Server built-in allowlist:** `scripts/gate-policy.mjs` widens `APPROVED_BUILTINS` to `["node:fs", "node:url"]`
+  for loading the bundled PEM file and validating local connection URLs; `APPROVED_HOST_GLOBALS` remains empty.
+
 *Alternative rejected:* a password in a Secret. It is a long-lived credential, and the owner chose IAM.
 
 ### D6. HTTP ingress on plain `node:http`, speaking the Node binding's protocol

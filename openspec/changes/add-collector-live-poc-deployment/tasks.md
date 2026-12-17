@@ -177,10 +177,22 @@
   `CREATE` tables/views/functions including `pg_temp`, `DROP`, `DELETE`, `TRUNCATE`, planted `DELETE` grant
   caught by `D2`, `StoragePort`-only verification in `D4`, and fail-closed verification on non-owner DBs in
   `D7`), 42/42 passing on `postgres:17`.
-- [ ] 2.7 Add the database connection layer: IAM tokens through `@aws-sdk/rds-signer` with connection lifetime under
+- [x] 2.7 Add the database connection layer: IAM tokens through `@aws-sdk/rds-signer` with connection lifetime under
   15 minutes, `verify-full` TLS against the bundled RDS CA, and the `COLLECTOR_DB_MODE=local` switch. Verify with
   tests that an untrusted certificate is refused, that a token is requested once per new connection, and that
   startup refuses local mode together with `COLLECTOR_ENV=live`.
+
+  Completed in P5 (#980): added `src/rds-ca.ts`, `src/postgres-connection.ts`, and the bundled AWS RDS global CA
+  (`certs/rds-global-bundle.pem`, downloaded from `https://truststore.pki.rds.amazonaws.com/global/global-bundle.pem`,
+  `SHA-256` `90a6f1a7978a1b1b096dca6c57511ca48d3b8cf052f8e704baf358f34ea2f21b`), wired `createPostgresStorage(config,
+  dependencies)` to `@aws-sdk/rds-signer` per new connection with `maxLifetimeSeconds` capped strictly below 900s
+  (default `600`s) and `verify-full` TLS 1.2+ (`rejectUnauthorized: true`, explicit `ca`), and added pure
+  `loadDatabaseConfig(env)` refusing `COLLECTOR_DB_MODE=local` with `COLLECTOR_ENV=live` and rejecting password-bearing
+  env/config paths in live/IAM mode (minor choices recorded in `design.md` D5). Tests `T1`–`T8` (`T1`–`T3`, `T4`,
+  `T5a`–`T5e`, `T6`, `T7a`–`T7b`, `T8`) in `tests/postgres-connection.test.ts` fail against merge base `origin/main`
+  (`8c0a01230bab`) and pass on the P5 branch (55/55 runtime tests on `postgres:17`, `98.55%` lines / `92.82%` branches /
+  `97.87%` funcs; packed-install consumer loads the bundled RDS CA; `npm audit --omit=dev` reports `0`
+  vulnerabilities).
 - [x] 2.8 Update `CLAUDE.md`, `AGENTS.md`, `.hermes.md`, `README.md` and `SECURITY.md` wherever they state the workspace count, the
   collector's storage boundary, or that no real-user data is processed. Verify that `test:coherence` and the package-discovery check both pass.
 

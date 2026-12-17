@@ -170,9 +170,9 @@ test("G8 process.getBuiltinModule and dynamic global loaders fail both gates", (
 
 test("G9 require() and dynamic relative storage imports fail their gates", () => {
   const requireCopy = copyPackage();
-  plant(requireCopy, "dist/index.js", 'const req = require("node:fs"); export { req };');
-  assertFails(requireCopy, "scripts/check-dependencies.mjs", /forbidden built-in "node:fs"/);
-  assertFails(requireCopy, "scripts/check-scope.mjs", /forbidden built-in "node:fs"/);
+  plant(requireCopy, "dist/index.js", 'const req = require("node:os"); export { req };');
+  assertFails(requireCopy, "scripts/check-dependencies.mjs", /forbidden built-in "node:os"/);
+  assertFails(requireCopy, "scripts/check-scope.mjs", /forbidden built-in "node:os"/);
 
   const storageCopy = copyPackage();
   plant(storageCopy, "dist/index.js", 'export const s = () => import("./s3-storage.js");');

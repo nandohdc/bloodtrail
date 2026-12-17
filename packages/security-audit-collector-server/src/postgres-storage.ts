@@ -25,25 +25,25 @@ import {
 } from "@bloodtrail/security-audit-collector";
 import pg from "pg";
 
-export interface PostgresStorageConfig {
-  // Local mode: a connection string with a static credential and no TLS, for
-  // the CI container and the local PoC only (design D5).
-  readonly mode: "local";
-  readonly connectionString: string;
-  readonly supportedVersions?: ReadonlyArray<string>;
-  readonly maxConnections?: number;
-  readonly connectionTimeoutMillis?: number;
-  readonly queryTimeoutMillis?: number;
-  readonly keepAliveInitialDelayMillis?: number;
-}
+import {
+  buildPoolConfig,
+  type PostgresStorageConfig,
+  type PostgresStorageDependencies,
+} from "./postgres-connection.js";
+
+export type {
+  CollectorEnvironment,
+  DatabaseMode,
+  IamPostgresStorageConfig,
+  LocalPostgresStorageConfig,
+  PostgresStorageConfig,
+  PostgresStorageDependencies,
+  RdsAuthTokenSigner,
+} from "./postgres-connection.js";
 
 export interface PostgresStorage extends StoragePort {
   close(): Promise<void>;
 }
-
-const DEFAULT_CONNECTION_TIMEOUT_MS = 5_000;
-const DEFAULT_QUERY_TIMEOUT_MS = 5_000;
-const DEFAULT_KEEPALIVE_INITIAL_DELAY_MS = 5_000;
 
 // SQLSTATE `40003` (`statement_completion_unknown`) leaves transaction effect
 // unknown despite sitting in class `40`, so it always maps to `indeterminate`.
@@ -75,8 +75,11 @@ interface StoredRow {
 
 class ClosedStorageError extends Error {}
 
-export function createPostgresStorage(config: PostgresStorageConfig): PostgresStorage {
-  return new PostgresBackend(config);
+export function createPostgresStorage(
+  config: PostgresStorageConfig,
+  dependencies?: PostgresStorageDependencies,
+): PostgresStorage {
+  return new PostgresBackend(config, dependencies);
 }
 
 class PostgresBackend implements PostgresStorage {
@@ -84,15 +87,8 @@ class PostgresBackend implements PostgresStorage {
   readonly #supportedVersions: ReadonlySet<string>;
   #closed = false;
 
-  constructor(config: PostgresStorageConfig) {
-    this.#pool = new pg.Pool({
-      connectionString: config.connectionString,
-      max: config.maxConnections ?? 4,
-      connectionTimeoutMillis: config.connectionTimeoutMillis ?? DEFAULT_CONNECTION_TIMEOUT_MS,
-      query_timeout: config.queryTimeoutMillis ?? DEFAULT_QUERY_TIMEOUT_MS,
-      keepAlive: true,
-      keepAliveInitialDelayMillis: config.keepAliveInitialDelayMillis ?? DEFAULT_KEEPALIVE_INITIAL_DELAY_MS,
-    });
+  constructor(config: PostgresStorageConfig, dependencies?: PostgresStorageDependencies) {
+    this.#pool = new pg.Pool(buildPoolConfig(config, dependencies));
     // An idle connection the server drops is reported by the next operation
     // that uses it; it must not end the process.
     this.#pool.on("error", ignore);

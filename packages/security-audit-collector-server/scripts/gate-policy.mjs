@@ -18,9 +18,11 @@ export const RUNTIME_DEPENDENCIES = Object.freeze([
   "pg",
 ]);
 
-// Node built-ins authored runtime code may import. Empty while the workspace
-// holds only storage; the HTTP slice adds what it needs.
-export const APPROVED_BUILTINS = new Set([]);
+// Node built-ins authored runtime code may import. Widened explicitly per slice
+// in review: task 2.7 (#980) adds `node:fs` (reading the bundled RDS global CA
+// PEM) and `node:url` (resolving the bundled PEM path and validating local DB
+// connection URLs).
+export const APPROVED_BUILTINS = new Set(["node:fs", "node:url"]);
 
 // Integrations that stay unauthorized even here: no exporter, SIEM, analytics,
 // detection, browser telemetry, queue, outbox, cryptographic chaining or
@@ -259,6 +261,9 @@ function isDeclarationName(parent, node) {
 
 function isPropertyPosition(parent, node) {
   if (ts.isPropertyAccessExpression(parent) || ts.isPropertyAssignment(parent)) {
+    return parent.name === node;
+  }
+  if (ts.isMetaProperty(parent)) {
     return parent.name === node;
   }
   if (ts.isQualifiedName(parent)) {
