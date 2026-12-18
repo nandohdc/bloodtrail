@@ -351,11 +351,12 @@ test("R3-T037 contract-version debt remains activation-blocking after correct fo
 
 // Canonical specs that other governed changes have folded into since `base`, each pinned to the exact folded blob
 // so the assertion stays an equality. derive-assessment-ordering-from-history (#943) folded MODIFIED R10 into
-// software-design-pattern-governance, and replace-governance-signatures-with-quoted-decisions (#1004, #972) folded
-// its deltas into change-governance and software-design-pattern-governance; those are not this change's deltas,
-// which stay unapplied.
+// software-design-pattern-governance, replace-governance-signatures-with-quoted-decisions (#1004, #972) folded its
+// deltas into change-governance and software-design-pattern-governance, and correct-sequential-authorization-lifecycle
+// (#972) folded its ADDED requirements into change-governance; those are not this change's deltas, which stay
+// unapplied.
 const FOLDED_SINCE_BASE = Object.freeze({
-  "change-governance": "14cb674c461ece5ef805b3c42a3727f1a94f2329",
+  "change-governance": "213bddbe634e167275a35a52ef19e3bcfd5e98f9",
   "software-design-pattern-governance": "0b42cf2f98dfa6a300c1b3d8aaad6d934045d9d1",
 });
 
