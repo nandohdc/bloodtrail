@@ -6,7 +6,13 @@
 // stay owned by the collector library. Refuses to start (and never opens its
 // listening port) unless storage and all three owner roles are configured.
 
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import {
+  createServer,
+  type IncomingMessage,
+  type Server,
+  type ServerOptions,
+  type ServerResponse,
+} from "node:http";
 
 import {
   CollectorIngress,
@@ -50,10 +56,18 @@ interface HttpReply {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+interface RequestContext {
+  readonly req: IncomingMessage;
+  readonly res: ServerResponse;
+  readonly log: CollectorServerDependencies["log"];
+  readonly startedAt: number;
+}
+
 const EVENTS_PATH = "/v1/events";
 const HEALTHZ_PATH = "/healthz";
 const MIN_REQUEST_TIMEOUT_MS = 100;
 const MAX_REQUEST_TIMEOUT_MS = 60_000;
+const MAX_CONNECTION_CHECK_INTERVAL_MS = 1_000;
 const UTF8_ENCODER = new TextEncoder();
 
 const STATUS_BY_DIAGNOSTIC_CODE: Readonly<Record<string, number>> = Object.freeze({
@@ -75,24 +89,30 @@ const STATUS_BY_DIAGNOSTIC_CODE: Readonly<Record<string, number>> = Object.freez
 
 const CLOSE_ON_REJECTION_CATEGORIES: ReadonlySet<string> = new Set(["authentication", "size"]);
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object") return false;
+  return value !== null;
+}
+
 function isStoragePort(value: unknown): value is StoragePort {
-  if (typeof value !== "object" || value === null) return false;
-  const candidate = value as Record<string, unknown>;
-  if (typeof candidate["put"] !== "function") return false;
-  if (typeof candidate["get"] !== "function") return false;
-  return typeof candidate["deleteExpired"] === "function";
+  if (!isRecord(value)) return false;
+  if (typeof value["put"] !== "function") return false;
+  if (typeof value["get"] !== "function") return false;
+  return typeof value["deleteExpired"] === "function";
 }
 
-function assertValidHost(host: unknown): void {
-  if (typeof host !== "string") {
+function assertValidHost(config: CollectorServerConfig): void {
+  const host: unknown = config.host;
+  if (typeof host !== "string" || host.length === 0) {
     throw new ServerConfigurationError("collector server host must be a non-empty string");
   }
-  if (host.length === 0 || host.trim() !== host) {
+  if (host.trim() !== host) {
     throw new ServerConfigurationError("collector server host must be a non-empty string");
   }
 }
 
-function assertValidPort(port: number): void {
+function assertValidPort(config: CollectorServerConfig): void {
+  const port = config.port;
   if (!Number.isSafeInteger(port)) {
     throw new ServerConfigurationError("collector server port must be an integer between 0 and 65535");
   }
@@ -101,7 +121,8 @@ function assertValidPort(port: number): void {
   }
 }
 
-function assertValidRequestTimeout(timeoutMs: number): void {
+function assertValidRequestTimeout(config: CollectorServerConfig): void {
+  const timeoutMs = config.requestTimeoutMs;
   if (!Number.isSafeInteger(timeoutMs)) {
     throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
   }
@@ -114,18 +135,15 @@ function validateServerParameters(
   config: CollectorServerConfig,
   dependencies: CollectorServerDependencies,
 ): void {
-  if (typeof dependencies !== "object" || dependencies === null) {
+  if (!isRecord(dependencies) || !isStoragePort(dependencies["storage"])) {
     throw new ServerConfigurationError("storage is required before starting the collector server");
   }
-  if (!isStoragePort(dependencies.storage)) {
-    throw new ServerConfigurationError("storage is required before starting the collector server");
-  }
-  if (typeof config !== "object" || config === null) {
+  if (!isRecord(config)) {
     throw new ServerConfigurationError("collector server configuration is required");
   }
-  assertValidHost(config.host);
-  assertValidPort(config.port);
-  assertValidRequestTimeout(config.requestTimeoutMs);
+  assertValidHost(config);
+  assertValidPort(config);
+  assertValidRequestTimeout(config);
 }
 
 function buildIngress(
@@ -147,6 +165,14 @@ function buildIngress(
     const message = error instanceof Error ? error.message : "invalid collector server configuration";
     throw new ServerConfigurationError(message);
   }
+}
+
+function buildServerOptions(config: CollectorServerConfig): ServerOptions {
+  return {
+    requestTimeout: config.requestTimeoutMs,
+    headersTimeout: config.requestTimeoutMs,
+    connectionsCheckingInterval: Math.min(MAX_CONNECTION_CHECK_INTERVAL_MS, config.requestTimeoutMs),
+  };
 }
 
 function extractCredentials(req: IncomingMessage): unknown {
@@ -229,9 +255,9 @@ function healthzReply(method: string | undefined): HttpReply {
   };
 }
 
-function routeRefusal(method: string | undefined, url: string | undefined): HttpReply | null {
-  if (url === HEALTHZ_PATH) return healthzReply(method);
-  if (url !== EVENTS_PATH) {
+function routeRefusal(req: IncomingMessage): HttpReply | null {
+  if (req.url === HEALTHZ_PATH) return healthzReply(req.method);
+  if (req.url !== EVENTS_PATH) {
     return {
       status: 404,
       outcome: "not_found",
@@ -239,7 +265,7 @@ function routeRefusal(method: string | undefined, url: string | undefined): Http
       closeConnection: true,
     };
   }
-  if (method !== "POST") {
+  if (req.method !== "POST") {
     return {
       status: 405,
       outcome: "method_not_allowed",
@@ -268,36 +294,28 @@ function writeReply(req: IncomingMessage, res: ServerResponse, reply: HttpReply)
 }
 
 function isClientAbort(req: IncomingMessage, error: unknown): boolean {
-  if (req.destroyed || !req.complete) return true;
+  if (!req.complete) return true;
   const code = (error as { readonly code?: unknown } | null)?.code;
   return code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE";
 }
 
-function emitLog(
-  log: CollectorServerDependencies["log"],
-  outcome: string,
-  status: number,
-  startedAt: number,
-): void {
-  if (log === undefined) return;
+function emitLog(ctx: RequestContext, reply: HttpReply): void {
+  if (ctx.log === undefined) return;
   try {
-    log({ outcome, status, latencyMs: Math.max(0, Date.now() - startedAt) });
+    ctx.log({
+      outcome: reply.outcome,
+      status: reply.status,
+      latencyMs: Math.max(0, Date.now() - ctx.startedAt),
+    });
   } catch {
     // Logging callbacks must not break request completion.
   }
 }
 
-interface RequestContext {
-  readonly req: IncomingMessage;
-  readonly res: ServerResponse;
-  readonly log: CollectorServerDependencies["log"];
-  readonly startedAt: number;
-}
-
 function sendIfOpen(ctx: RequestContext, reply: HttpReply): void {
   if (ctx.res.headersSent || ctx.res.destroyed) return;
   writeReply(ctx.req, ctx.res, reply);
-  emitLog(ctx.log, reply.outcome, reply.status, ctx.startedAt);
+  emitLog(ctx, reply);
 }
 
 function createRequestHandler(
@@ -310,7 +328,7 @@ function createRequestHandler(
 }
 
 async function handleRequest(ingress: CollectorIngress, ctx: RequestContext): Promise<void> {
-  const immediate = routeRefusal(ctx.req.method, ctx.req.url);
+  const immediate = routeRefusal(ctx.req);
   if (immediate !== null) {
     sendIfOpen(ctx, immediate);
     return;
@@ -329,7 +347,7 @@ async function handleRequest(ingress: CollectorIngress, ctx: RequestContext): Pr
   }
 }
 
-function listenServer(server: Server, host: string, port: number): Promise<CollectorServerAddress> {
+function listenServer(server: Server, config: CollectorServerConfig): Promise<CollectorServerAddress> {
   return new Promise((resolveAddress, rejectAddress) => {
     const onError = (error: Error): void => {
       server.off("listening", onListening);
@@ -346,7 +364,7 @@ function listenServer(server: Server, host: string, port: number): Promise<Colle
     };
     server.once("error", onError);
     server.once("listening", onListening);
-    server.listen(port, host);
+    server.listen(config.port, config.host);
   });
 }
 
@@ -366,9 +384,8 @@ export async function startCollectorServer(
 ): Promise<CollectorServerHandle> {
   validateServerParameters(config, dependencies);
   const ingress = buildIngress(config, dependencies);
-  const server = createServer(createRequestHandler(ingress, dependencies.log));
-  server.requestTimeout = config.requestTimeoutMs;
-  const address = await listenServer(server, config.host, config.port);
+  const server = createServer(buildServerOptions(config), createRequestHandler(ingress, dependencies.log));
+  const address = await listenServer(server, config);
   let closed = false;
   return {
     address,

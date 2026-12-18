@@ -210,7 +210,7 @@
   Completed in P6 (#981): added `src/api-key-authenticator.ts` (`createApiKeyAuthenticator`) and `keys.json` loading in
   `src/config.ts` (`loadConfig`), comparing SHA-256 digests with `crypto.timingSafeEqual` across every configured entry
   without short-circuiting and resolving `senderIdentity` to the configured application name. Tests `A1`–`A6` in
-  `tests/api-key-authenticator.test.ts` (seams S1 and S3) fail against merge base `e790030cb082` and pass on the P6
+  `tests/api-key-authenticator.test.ts` (seams S1 and S3) fail against merge base `4849b47` and pass on the P6
   branch, proving zero body bytes are read on missing/malformed/unknown keys, dual-hash key rotation preserves sender
   identity, and no API key sentinel or hash appears in any outcome, diagnostic, or metric.
 - [x] 3.2 Implement `POST /v1/events` and `GET /healthz` on `node:http`, handing the request stream to `submit()`
@@ -223,10 +223,14 @@
 
   Completed in P6 (#981): added `src/http-server.ts` (`startCollectorServer`) and `src/config.ts` (`loadConfig`),
   passing `req.iterator({ destroyOnReturn: false })` straight to `CollectorIngress.submit()` with the design D6 status
-  and acknowledgment map and D10 pre-listen refusal when storage or any owner role is missing. Real-socket tests
-  `H1`–`H7` in `tests/http-server.test.ts` fail against merge base `e790030cb082` and pass on the P6 branch, proving
-  every D6 status/body, early `413` termination past `65,536` bytes, zero-body-byte `401` rejection, content-free
-  `GET /healthz`, client-abort recovery, and closed-port verification on missing storage or owners.
+  and acknowledgment map, bounded `requestTimeout`/`headersTimeout`/`connectionsCheckingInterval`, and D10 pre-listen
+  refusal when storage or any owner role is missing. Real-socket tests `H1`–`H7`, `H9`, and `H10` in
+  `tests/http-server.test.ts` fail against merge base `4849b47` and pass on the P6 branch, proving every reachable D6
+  status/body (`201`, `200`, `401`, `413`, `400`, `422` schema/version/retention/scope, `409`, `503`
+  failed/indeterminate, `500` internal error with log entry; `429` deduplication capacity is unreachable with storage
+  enabled per D6), early `413` termination past `65,536` bytes, zero-body-byte `401` rejection, content-free
+  `GET /healthz`, client-abort recovery, stalled-stream request timeout (`408`), and closed-port verification on
+  missing storage or owners.
 - [x] 3.3 Add `deliverSyntheticEvent` (design D13), then conformance tests that use it to drive the D11 composition
   (`createHttpDeliveryHandoff` over `createFetchHttpExchange` with `createBoundedDeliveryRetry`), as dev
   dependencies, against the real server over `PostgresStorage` on the CI container. The tests send the three live
@@ -240,11 +244,11 @@
   Completed in P6 (#981): added `@bloodtrail/security-audit-sdk-core` and `@bloodtrail/security-audit-sdk-node` as
   local `file:` devDependencies, added the shared dev-only `scripts/deliver-synthetic-event.mjs` (importing both SDKs
   by package name only), and added conformance suite `DC1`–`DC5` in `tests/delivery-conformance.test.ts` (failing on
-  merge base `e790030cb082` and passing across 78/78 server tests on PostgreSQL 17 with `96.25%` lines / `88.03%`
-  branches / `96.90%` funcs; `npm audit --omit=dev` and `--audit-level=low` report `0` vulnerabilities). Proves all
+  merge base `4849b47` and passing across 80/80 server tests on PostgreSQL 17 with `96.88%` lines / `89.24%`
+  branches / `97.71%` funcs; `npm audit --omit=dev` and `--audit-level=low` report `0` vulnerabilities). Proves all
   three live PoC events (`authentication.succeeded`, `authentication.failed`, `session.created`) as
   `operational_short` and their retries are `acknowledged`, storage failures/indeterminate writes retry and recover or
-  exhaust, non-storage rejections (`401`, `409`, `422`) are `non_retryable` with zero retries, and two server instances
+  exhaust, non-storage rejections (`400`, `401`, `409`, `422`) are `non_retryable` with zero retries, and two server instances
   sharing one PostgreSQL 17 database produce one `persisted` and one duplicate acknowledged `persisted` sequentially
   and concurrently.
 - [ ] 3.4 Add the metrics port and the per-request log line (D9). Verify with sentinel values in the body, key,

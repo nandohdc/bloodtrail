@@ -123,15 +123,32 @@ async function assertPermanentDelivery(options: DeliverSyntheticEventOptions): P
   assert.deepEqual(scheduled, []);
 }
 
-async function assertDirectRetryPermanent(origin: string, event: SecurityAuditEvent): Promise<void> {
+async function assertDirectRetryPermanent(
+  origin: string,
+  event: SecurityAuditEvent,
+  corruptBody?: string,
+): Promise<void> {
   const scheduled: number[] = [];
+  const fetchExchange = createFetchHttpExchange({
+    origin,
+    timeoutMs: 5_000,
+    headers: { authorization: `ApiKey ${API_KEY}` },
+  });
+  const exchange =
+    corruptBody === undefined
+      ? fetchExchange
+      : (request: Parameters<typeof fetchExchange>[0]) =>
+          fetchExchange({
+            ...request,
+            body: corruptBody,
+            headers: {
+              ...request.headers,
+              "content-length": String(Buffer.byteLength(corruptBody, "utf8")),
+            },
+          });
   const handoff = createHttpDeliveryHandoff({
     path: "/v1/events",
-    exchange: createFetchHttpExchange({
-      origin,
-      timeoutMs: 5_000,
-      headers: { authorization: `ApiKey ${API_KEY}` },
-    }),
+    exchange,
   });
   const retry = createBoundedDeliveryRetry({
     handoff,
@@ -315,7 +332,7 @@ function registerConformanceCases(
       }
     });
 
-    test("DC4 every non-storage rejection (auth, retention, conflict, invalid schema, scope) is permanent with zero retries", async () => {
+    test("DC4 every non-storage rejection (auth, retention, conflict, invalid schema, scope, malformed) is permanent with zero retries", async () => {
       const opened = await openStorage();
       const server = await startCollectorServer(makeConfig(), { storage: opened.port });
       const origin = `http://${server.address.host}:${server.address.port}`;
@@ -348,6 +365,9 @@ function registerConformanceCases(
           tenant: { scope: "tenant" },
         } as unknown as SecurityAuditEvent;
         await assertDirectRetryPermanent(origin, unresolvedScopeEvent);
+
+        // Malformed body (400) through the real fetch exchange, handoff, and bounded retry
+        await assertDirectRetryPermanent(origin, firstEvent, "{not-valid-json");
       } finally {
         await server.close();
         await opened.dispose();

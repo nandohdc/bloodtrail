@@ -13,7 +13,11 @@ third-party runtime dependencies are capped at `pg` and `@aws-sdk/rds-signer`.
 - **`POST /v1/events`** — accepts one contract 2.1.0 security audit event as JSON. Requires an
   `Authorization: ApiKey <key>` header. Passes the credential and the raw request byte stream directly to
   `CollectorIngress.submit()`, so authentication runs before any body byte is read and bodies larger than
-  `65,536` bytes (`event_max_bytes`) are rejected without buffering past the cap.
+  `65,536` bytes (`event_max_bytes`) are rejected without buffering past the cap. On early `401` or `413`
+  rejections the server pauses the stream and replies with `Connection: close` without draining unread body
+  bytes; clients that keep writing multi-megabyte bodies over TCP may observe a socket reset (`EPIPE` /
+  `ECONNRESET`) before reading the error reply (the Node SDK delivery handoff rejects events over `65,536`
+  bytes client-side before sending).
 - **`GET /healthz`** — liveness check only. Responds `200` with `{"status":"ok"}` and `Cache-Control: no-store`.
   Discloses no configuration, owner names, credentials, counts, or stored data.
 - Any other path returns `404` (`{"error":"not_found"}`). Any other HTTP method on `/v1/events` or `/healthz` returns

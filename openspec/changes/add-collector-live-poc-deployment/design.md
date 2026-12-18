@@ -266,11 +266,16 @@ HTTP ingress and configuration, minor choices made under #981:
   vocabulary; unsupported routes return `404` (`{"error":"not_found"}`); unsupported methods on `/v1/events` or
   `/healthz` return `405` (`{"error":"method_not_allowed"}`) with `Allow`. Authentication (`401`) and size (`413`)
   rejections pause the request stream and respond with `Connection: close` and an explicit `Content-Length` without
-  draining remaining request bytes.
-- **Request stream handoff:** `POST /v1/events` passes `req.iterator({ destroyOnReturn: false })` to
+  draining remaining request bytes; clients that continue writing multi-megabyte bodies after early refusal may see a
+  TCP reset (`EPIPE`/`ECONNRESET`) before reading the reply (the Node binding refuses bodies above `65,536` bytes
+  before sending).
+- **Request stream handoff and timeout:** `POST /v1/events` passes `req.iterator({ destroyOnReturn: false })` to
   `CollectorIngress.submit()` so early termination after `event_max_bytes` detaches without tearing down the
-  response socket before the `413` reply flushes. Duplicate `Authorization` headers in `req.rawHeaders` map to
-  `COLLECTOR_AUTH_MALFORMED` (`401`). Client aborts mid-body destroy the response without emitting a `500`.
+  response socket. Duplicate `Authorization` headers in `req.rawHeaders` map to `COLLECTOR_AUTH_MALFORMED` (`401`).
+  `createServer` receives `requestTimeout`, `headersTimeout` (both set to `COLLECTOR_REQUEST_TIMEOUT_MS`), and
+  `connectionsCheckingInterval: Math.min(1000, requestTimeoutMs)` so stalled requests time out promptly (`408`).
+  Client aborts mid-body (`!req.complete` or reset errors) destroy the response without emitting a `500`, while
+  unexpected server errors after body completion return `500` `{"error":"internal_error"}` and invoke the log hook.
 - **Environment variables (`loadConfig(env, files)`):** composes `loadDatabaseConfig(env)` (D5) with
   `COLLECTOR_HOST` (default `"0.0.0.0"`), `COLLECTOR_PORT` (integer `0..65535`, default `8080`),
   `COLLECTOR_REQUEST_TIMEOUT_MS` (integer `100..60000`, default `10000`), `COLLECTOR_API_KEYS_FILE` (required),

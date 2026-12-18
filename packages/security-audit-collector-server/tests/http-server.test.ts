@@ -422,6 +422,49 @@ function extractDocumentedConfigVars(): ReadonlyArray<string> {
   return documented;
 }
 
+function sendStalledRequest(
+  host: string,
+  port: number,
+): Promise<{ readonly status: number; readonly elapsedMs: number }> {
+  const startedAt = Date.now();
+  return new Promise((resolveStalled, rejectStalled) => {
+    const socket = netConnect({ host, port });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(guardTimer);
+      const match = /^HTTP\/1\.[01] (\d{3})\b/.exec(Buffer.concat(chunks).toString("utf8"));
+      resolveStalled({ status: match ? Number(match[1]) : 0, elapsedMs: Date.now() - startedAt });
+    };
+    const guardTimer = setTimeout(() => {
+      socket.destroy();
+      if (!settled) {
+        settled = true;
+        rejectStalled(new Error("stalled request was not timed out within 4000ms"));
+      }
+    }, 4_000);
+    socket.once("connect", () => {
+      socket.write(
+        [
+          "POST /v1/events HTTP/1.1",
+          `Host: ${host}:${port}`,
+          `Authorization: ApiKey ${SENTINEL_API_KEY}`,
+          "Content-Type: application/json",
+          "Content-Length: 1000",
+          "",
+          "{",
+        ].join("\r\n"),
+      );
+    });
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("end", finish);
+    socket.once("close", finish);
+    socket.once("error", () => finish());
+  });
+}
+
 function assertDiskAndReaderKeyLoading(): void {
   const dir = mkdtempSync(resolve(tmpdir(), "bloodtrail-config-"));
   try {
@@ -741,6 +784,51 @@ describe("HTTP server (task 3.2)", () => {
       { COLLECTOR_STORED_RETENTION_CLASSES: "policy_governed" },
     ]) {
       assert.equal(loadConfig(validEnv(badOverrides), files).ok, false);
+    }
+  });
+
+  test("H9 COLLECTOR_REQUEST_TIMEOUT_MS bounds a stalled request stream and closes promptly", async () => {
+    const config = loadValidConfig({ COLLECTOR_REQUEST_TIMEOUT_MS: "500" });
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(config, { storage });
+    try {
+      const stalled = await sendStalledRequest(server.address.host, server.address.port);
+      assert.equal(stalled.status, 408, `expected 408 Request Timeout, got ${stalled.status}`);
+      assert.ok(stalled.elapsedMs < 3_000, `expected timeout well under 3000ms, took ${stalled.elapsedMs}ms`);
+    } finally {
+      await server.close();
+      storage.close();
+    }
+  });
+
+  test("H10 unexpected server error after body read returns 500 internal_error and logs the fault", async () => {
+    const config = loadValidConfig();
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const logs: RequestLogEntry[] = [];
+    const server = await startCollectorServer(config, {
+      storage,
+      log: (entry) => logs.push(entry),
+      now: () => {
+        throw new Error("simulated clock fault");
+      },
+    });
+    try {
+      const res = await fetch(`http://${server.address.host}:${server.address.port}/v1/events`, {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          authorization: `ApiKey ${SENTINEL_API_KEY}`,
+        },
+        body: JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000490" })),
+      });
+      assert.equal(res.status, 500);
+      assert.deepEqual(await res.json(), { error: "internal_error" });
+      assert.equal(logs.length, 1);
+      assert.equal(logs[0]?.outcome, "internal_error");
+      assert.equal(logs[0]?.status, 500);
+    } finally {
+      await server.close();
+      storage.close();
     }
   });
 });
