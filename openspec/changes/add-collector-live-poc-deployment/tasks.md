@@ -240,8 +240,8 @@
   Completed in P6 (#981): added `@bloodtrail/security-audit-sdk-core` and `@bloodtrail/security-audit-sdk-node` as
   local `file:` devDependencies, added the shared dev-only `scripts/deliver-synthetic-event.mjs` (importing both SDKs
   by package name only), and added conformance suite `DC1`–`DC5` in `tests/delivery-conformance.test.ts` (failing on
-  merge base `e790030cb082` and passing across 78/78 server tests on PostgreSQL 17 with `96.46%` lines / `89.15%`
-  branches / `96.88%` funcs; `npm audit --omit=dev` and `--audit-level=low` report `0` vulnerabilities). Proves all
+  merge base `e790030cb082` and passing across 78/78 server tests on PostgreSQL 17 with `96.25%` lines / `88.03%`
+  branches / `96.90%` funcs; `npm audit --omit=dev` and `--audit-level=low` report `0` vulnerabilities). Proves all
   three live PoC events (`authentication.succeeded`, `authentication.failed`, `session.created`) as
   `operational_short` and their retries are `acknowledged`, storage failures/indeterminate writes retry and recover or
   exhaust, non-storage rejections (`401`, `409`, `422`) are `non_retryable` with zero retries, and two server instances

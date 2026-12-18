@@ -114,10 +114,16 @@ function validateServerParameters(
   config: CollectorServerConfig,
   dependencies: CollectorServerDependencies,
 ): void {
-  if (!isStoragePort(dependencies?.storage)) {
+  if (typeof dependencies !== "object" || dependencies === null) {
     throw new ServerConfigurationError("storage is required before starting the collector server");
   }
-  assertValidHost(config?.host);
+  if (!isStoragePort(dependencies.storage)) {
+    throw new ServerConfigurationError("storage is required before starting the collector server");
+  }
+  if (typeof config !== "object" || config === null) {
+    throw new ServerConfigurationError("collector server configuration is required");
+  }
+  assertValidHost(config.host);
   assertValidPort(config.port);
   assertValidRequestTimeout(config.requestTimeoutMs);
 }

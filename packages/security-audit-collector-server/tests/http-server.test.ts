@@ -247,6 +247,17 @@ async function rawDuplicateAuthPost(
     const bodyBytes = Buffer.from(body, "utf8");
     const socket = netConnect({ host, port });
     const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      const raw = Buffer.concat(chunks).toString("utf8");
+      const splitIndex = raw.indexOf("\r\n\r\n");
+      const head = splitIndex === -1 ? raw : raw.slice(0, splitIndex);
+      const text = splitIndex === -1 ? "" : raw.slice(splitIndex + 4);
+      const match = /^HTTP\/1\.[01] (\d{3})\b/.exec(head);
+      resolveResponse({ status: match ? Number(match[1]) : 0, body: text });
+    };
     socket.once("connect", () => {
       const headerBlock = [
         "POST /v1/events HTTP/1.1",
@@ -257,19 +268,21 @@ async function rawDuplicateAuthPost(
         "",
         "",
       ].join("\r\n");
-      socket.write(headerBlock);
-      socket.write(bodyBytes);
+      socket.write(Buffer.concat([Buffer.from(headerBlock, "utf8"), bodyBytes]));
     });
     socket.on("data", (chunk: Buffer) => chunks.push(chunk));
-    socket.once("end", () => {
-      const raw = Buffer.concat(chunks).toString("utf8");
-      const splitIndex = raw.indexOf("\r\n\r\n");
-      const head = splitIndex === -1 ? raw : raw.slice(0, splitIndex);
-      const text = splitIndex === -1 ? "" : raw.slice(splitIndex + 4);
-      const match = /^HTTP\/1\.[01] (\d{3})\b/.exec(head);
-      resolveResponse({ status: match ? Number(match[1]) : 0, body: text });
+    socket.once("end", finish);
+    socket.once("close", finish);
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      if (chunks.length > 0 && error.code === "ECONNRESET") {
+        finish();
+        return;
+      }
+      if (!settled) {
+        settled = true;
+        rejectResponse(error);
+      }
     });
-    socket.once("error", rejectResponse);
   });
 }
 

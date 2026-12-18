@@ -57,6 +57,21 @@ interface IntegerEnvSpec {
   readonly fallback: number;
 }
 
+interface OwnerRoleSpec {
+  readonly key: string;
+  readonly label: string;
+}
+
+interface KeysFileInput {
+  readonly filePath: string;
+  readonly files: ConfigFileSource | undefined;
+}
+
+interface RawAppEntry {
+  readonly application: string;
+  readonly rawValue: unknown;
+}
+
 type EnvMap = Readonly<Record<string, string | undefined>>;
 
 const DEFAULT_HOST = "0.0.0.0";
@@ -76,6 +91,10 @@ const REQUEST_TIMEOUT_SPEC: IntegerEnvSpec = {
   max: 60_000,
   fallback: 10_000,
 };
+
+const DATA_OWNER_ROLE: OwnerRoleSpec = { key: "COLLECTOR_DATA_OWNER", label: "dataOwner" };
+const RETENTION_OWNER_ROLE: OwnerRoleSpec = { key: "COLLECTOR_RETENTION_AUTHORITY", label: "retentionAuthority" };
+const KEY_OWNER_ROLE: OwnerRoleSpec = { key: "COLLECTOR_KEY_OWNER", label: "keyOwner" };
 
 function configError(message: string): ServerConfigurationError {
   return new ServerConfigurationError(message);
@@ -97,21 +116,21 @@ function parseHost(env: EnvMap): string {
   return raw;
 }
 
-function assertIntegerInRange(value: number, spec: IntegerEnvSpec): number {
-  const message = `${spec.key} must be an integer between ${spec.min} and ${spec.max}`;
-  if (!Number.isSafeInteger(value)) throw configError(message);
-  if (value < spec.min) throw configError(message);
-  if (value > spec.max) throw configError(message);
-  return value;
+function isIntegerInRange(value: unknown, spec: IntegerEnvSpec): value is number {
+  if (typeof value !== "number") return false;
+  if (!Number.isSafeInteger(value)) return false;
+  if (value < spec.min) return false;
+  return value <= spec.max;
 }
 
 function parseIntegerEnv(env: EnvMap, spec: IntegerEnvSpec): number {
   const raw = env[spec.key];
   if (raw === undefined) return spec.fallback;
-  if (!POSITIVE_INTEGER.test(raw)) {
-    throw configError(`${spec.key} must be an integer between ${spec.min} and ${spec.max}`);
-  }
-  return assertIntegerInRange(Number(raw), spec);
+  const message = `${spec.key} must be an integer between ${spec.min} and ${spec.max}`;
+  if (!POSITIVE_INTEGER.test(raw)) throw configError(message);
+  const value = Number(raw);
+  if (!isIntegerInRange(value, spec)) throw configError(message);
+  return value;
 }
 
 function isValidOwnerName(value: unknown): value is string {
@@ -121,24 +140,24 @@ function isValidOwnerName(value: unknown): value is string {
   return !value.includes("\0");
 }
 
-function requireOwnerRole(env: EnvMap, key: string, roleLabel: string): string {
-  const value = env[key];
+function requireOwnerRole(env: EnvMap, role: OwnerRoleSpec): string {
+  const value = env[role.key];
   if (!isValidOwnerName(value)) {
-    throw configError(`storage owner role ${roleLabel} (${key}) must be named`);
+    throw configError(`storage owner role ${role.label} (${role.key}) must be named`);
   }
   return value;
 }
 
 function parseOwners(env: EnvMap): StorageOwners {
   return {
-    dataOwner: requireOwnerRole(env, "COLLECTOR_DATA_OWNER", "dataOwner"),
-    retentionAuthority: requireOwnerRole(env, "COLLECTOR_RETENTION_AUTHORITY", "retentionAuthority"),
-    keyOwner: requireOwnerRole(env, "COLLECTOR_KEY_OWNER", "keyOwner"),
+    dataOwner: requireOwnerRole(env, DATA_OWNER_ROLE),
+    retentionAuthority: requireOwnerRole(env, RETENTION_OWNER_ROLE),
+    keyOwner: requireOwnerRole(env, KEY_OWNER_ROLE),
   };
 }
 
-function parseRetentionPart(part: string): StoredRetentionClass {
-  const trimmed = part.trim();
+function parseRetentionPart(part: unknown): StoredRetentionClass {
+  const trimmed = typeof part === "string" ? part.trim() : "";
   if (trimmed.length === 0) {
     throw configError("COLLECTOR_STORED_RETENTION_CLASSES must name at least one storable retention class");
   }
@@ -151,8 +170,7 @@ function parseRetentionPart(part: string): StoredRetentionClass {
 function parseStoredRetentionClasses(env: EnvMap): NonEmptyStoredRetentionClasses {
   const raw = env["COLLECTOR_STORED_RETENTION_CLASSES"];
   if (raw === undefined) return ["operational_short"];
-  const parsed = raw.split(",").map(parseRetentionPart);
-  const unique = Array.from(new Set(parsed));
+  const unique = Array.from(new Set(raw.split(",").map(parseRetentionPart)));
   const [first, ...rest] = unique;
   if (first === undefined) {
     throw configError("COLLECTOR_STORED_RETENTION_CLASSES must name at least one storable retention class");
@@ -160,39 +178,39 @@ function parseStoredRetentionClasses(env: EnvMap): NonEmptyStoredRetentionClasse
   return [first, ...rest];
 }
 
-function readFromDisk(path: string): string {
+function readFromDisk(input: KeysFileInput): string {
   try {
-    return readFileSync(path, "utf8");
+    return readFileSync(input.filePath, "utf8");
   } catch {
     throw configError("COLLECTOR_API_KEYS_FILE could not be read");
   }
 }
 
-function readFromReader(reader: ConfigFileReader, path: string): string {
+function readFromReader(reader: ConfigFileReader, input: KeysFileInput): string {
   try {
-    return reader.readFile(path);
+    return reader.readFile(input.filePath);
   } catch {
     throw configError("COLLECTOR_API_KEYS_FILE could not be read");
   }
 }
 
-function readFromRecord(record: Readonly<Record<string, string>>, path: string): string {
-  if (!Object.hasOwn(record, path)) {
+function readFromRecord(record: Readonly<Record<string, string>>, input: KeysFileInput): string {
+  if (!Object.hasOwn(record, input.filePath)) {
     throw configError("COLLECTOR_API_KEYS_FILE could not be read");
   }
-  const content = record[path];
+  const content = record[input.filePath];
   if (typeof content !== "string") {
     throw configError("COLLECTOR_API_KEYS_FILE could not be read");
   }
   return content;
 }
 
-function readKeysFileText(path: string, files?: ConfigFileSource): string {
-  if (files === undefined) return readFromDisk(path);
-  if (typeof (files as ConfigFileReader).readFile === "function") {
-    return readFromReader(files as ConfigFileReader, path);
+function readKeysFileText(input: KeysFileInput): string {
+  if (input.files === undefined) return readFromDisk(input);
+  if (typeof (input.files as ConfigFileReader).readFile === "function") {
+    return readFromReader(input.files as ConfigFileReader, input);
   }
-  return readFromRecord(files as Readonly<Record<string, string>>, path);
+  return readFromRecord(input.files as Readonly<Record<string, string>>, input);
 }
 
 function extractHashesForApplication(rawValue: unknown): ReadonlyArray<string> {
@@ -208,6 +226,12 @@ function extractHashesForApplication(rawValue: unknown): ReadonlyArray<string> {
   });
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object") return false;
+  if (value === null) return false;
+  return !Array.isArray(value);
+}
+
 function parseJsonObject(rawText: string): Record<string, unknown> {
   let parsed: unknown;
   try {
@@ -215,13 +239,13 @@ function parseJsonObject(rawText: string): Record<string, unknown> {
   } catch {
     throw configError("keys.json is not valid JSON");
   }
-  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) {
+  if (!isPlainObject(parsed)) {
     throw configError("keys.json must be a JSON object mapping application names to SHA-256 hex digests");
   }
-  return parsed as Record<string, unknown>;
+  return parsed;
 }
 
-function normalizeUniqueHash(hash: string, seenHashes: Set<string>): string {
+function normalizeUniqueHash(hash: unknown, seenHashes: Set<string>): string {
   if (!isValidSha256Hex(hash)) {
     throw configError("keys.json contains an invalid SHA-256 hex digest");
   }
@@ -234,15 +258,14 @@ function normalizeUniqueHash(hash: string, seenHashes: Set<string>): string {
 }
 
 function entriesForApplication(
-  application: string,
-  rawValue: unknown,
+  entry: RawAppEntry,
   seenHashes: Set<string>,
 ): ReadonlyArray<ApiKeyHashEntry> {
-  if (!isValidApplicationName(application)) {
+  if (!isValidApplicationName(entry.application)) {
     throw configError("keys.json contains an invalid application name");
   }
-  return extractHashesForApplication(rawValue).map((hash) => ({
-    application,
+  return extractHashesForApplication(entry.rawValue).map((hash) => ({
+    application: entry.application,
     sha256Hex: normalizeUniqueHash(hash, seenHashes),
   }));
 }
@@ -254,15 +277,17 @@ function parseKeysJson(rawText: string): ReadonlyArray<ApiKeyHashEntry> {
     throw configError("keys.json must configure at least one application key");
   }
   const seenHashes = new Set<string>();
-  return apps.flatMap((app) => entriesForApplication(app, record[app], seenHashes));
+  return apps.flatMap((application) =>
+    entriesForApplication({ application, rawValue: record[application] }, seenHashes),
+  );
 }
 
 function parseApiKeys(env: EnvMap, files?: ConfigFileSource): ReadonlyArray<ApiKeyHashEntry> {
-  const path = env["COLLECTOR_API_KEYS_FILE"];
-  if (!isTrimmedNonEmpty(path)) {
+  const filePath = env["COLLECTOR_API_KEYS_FILE"];
+  if (!isTrimmedNonEmpty(filePath)) {
     throw configError("COLLECTOR_API_KEYS_FILE is required");
   }
-  return parseKeysJson(readKeysFileText(path, files));
+  return parseKeysJson(readKeysFileText({ filePath, files }));
 }
 
 export function loadConfig(env: EnvMap, files?: ConfigFileSource): LoadConfigResult {
