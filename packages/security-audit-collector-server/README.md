@@ -1,10 +1,97 @@
 # @bloodtrail/security-audit-collector-server
 
-The deployable collector service for the live PoC tracked in #973 and governed by the OpenSpec change
+The deployable collector service for the local PoC and live PoC tracked in #973 and governed by the OpenSpec change
 `add-collector-live-poc-deployment`. It is private and `UNLICENSED`, and nothing publishes it.
 
-This workspace holds what the collector library deliberately does not: storage on PostgreSQL, and later the HTTP
-ingress, the API-key authenticator, the image and the manifests. The library stays dependency-free.
+This workspace holds what the collector library deliberately does not: the plain `node:http` ingress endpoint, the
+per-application API-key authenticator, PostgreSQL 17 storage with IAM login and client-verified TLS, and the schema
+migration. The collector library (`@bloodtrail/security-audit-collector`) stays dependency-free, and this workspace's
+third-party runtime dependencies are capped at `pg` and `@aws-sdk/rds-signer`.
+
+## Endpoints
+
+- **`POST /v1/events`** — accepts one contract 2.1.0 security audit event as JSON. Requires an
+  `Authorization: ApiKey <key>` header. Passes the credential and the raw request byte stream directly to
+  `CollectorIngress.submit()`, so authentication runs before any body byte is read and bodies larger than
+  `65,536` bytes (`event_max_bytes`) are rejected without buffering past the cap.
+- **`GET /healthz`** — liveness check only. Responds `200` with `{"status":"ok"}` and `Cache-Control: no-store`.
+  Discloses no configuration, owner names, credentials, counts, or stored data.
+- Any other path returns `404` (`{"error":"not_found"}`). Any other HTTP method on `/v1/events` or `/healthz` returns
+  `405` (`{"error":"method_not_allowed"}`) with an `Allow` header.
+
+## HTTP Statuses and Node SDK Acknowledgment Protocol
+
+Responses follow `@bloodtrail/security-audit-sdk-node`'s response classifier (`http-response-classification.ts`) and
+never echo payload fields, API keys, sender identities, or tenant identifiers:
+
+| Ingress outcome | HTTP status | Response body | Node SDK classification |
+|---|---|---|---|
+| `persisted` (new record stored) | `201` | `{"acknowledgments":[{"event_id":"<event.id>","outcome":"accepted"}]}` | `acknowledged` |
+| `duplicate` (already stored, acknowledged `persisted`) | `200` | `{"acknowledgments":[{"event_id":"<event.id>","outcome":"accepted"}]}` | `acknowledged` |
+| Authentication missing, malformed, or unknown | `401` | `{"error":{"code":"COLLECTOR_AUTH_*","category":"authentication","path":"/credentials"}}` | `non_retryable` (`http_permanent`) |
+| Body exceeds `65,536` bytes | `413` | `{"error":{"code":"COLLECTOR_SIZE_EXCEEDED","category":"size","path":"/"}}` | `non_retryable` (`http_permanent`) |
+| Malformed JSON or invalid UTF-8 body | `400` | `{"error":{"code":"COLLECTOR_PARSE_INVALID","category":"parse","path":"/"}}` | `non_retryable` (`http_permanent`) |
+| Schema validation failure | `422` | `{"error":{"code":"COLLECTOR_SCHEMA_INVALID","category":"validation","path":"<schemaPath>"}}` | `non_retryable` (`http_permanent`) |
+| Unsupported schema version | `422` | `{"error":{"code":"COLLECTOR_VERSION_UNSUPPORTED","category":"version","path":"/schema/version"}}` | `non_retryable` (`http_permanent`) |
+| Retention class declined | `422` | `{"error":{"code":"COLLECTOR_RETENTION_CLASS_DECLINED","category":"storage","path":"/data/retention_class"}}` | `non_retryable` (`http_permanent`) |
+| Storage tenant scope unresolved | `422` | `{"error":{"code":"COLLECTOR_STORAGE_SCOPE_UNRESOLVED","category":"storage","path":"/tenant"}}` | `non_retryable` (`http_permanent`) |
+| Event identity conflict (same `event.id`, different content) | `409` | `{"error":{"code":"COLLECTOR_STORAGE_CONFLICT","category":"storage","path":"/event/id"}}` | `non_retryable` (`http_permanent`) |
+| Deduplication capacity (unreachable when storage is enabled) | `429` | `{"error":{"code":"COLLECTOR_DEDUPLICATION_CAPACITY","category":"deduplication","path":"/event/id"}}` | `retryable` (`http_retryable`) |
+| Storage write failed or indeterminate | `503` | `{"error":{"code":"COLLECTOR_STORAGE_WRITE_*","category":"storage","path":"/"}}` | `retryable` (`http_retryable`) |
+| Unexpected server error | `500` | `{"error":"internal_error"}` | `retryable` (`http_retryable`) |
+
+## API Keys and Key Rotation
+
+Senders authenticate with `Authorization: ApiKey <key>`. The server never stores raw API keys: `COLLECTOR_API_KEYS_FILE`
+points to a read-only mounted `keys.json` mapping each backend application name to either a single 64-character hex
+SHA-256 digest or a non-empty array of SHA-256 hex digests:
+
+```json
+{
+  "business-app": [
+    "<current-key-sha256-hex>",
+    "<next-key-sha256-hex>"
+  ]
+}
+```
+
+- The authenticator hashes the presented key with SHA-256 and compares the 32-byte digest with `crypto.timingSafeEqual`
+  against every configured entry without short-circuiting.
+- A matching entry resolves `senderIdentity` to the application name, never the key or its hash.
+- A duplicate hash across entries, an empty key file, an invalid application name, or a non-SHA-256 digest fails startup.
+- **Zero-downtime rotation:** `keys.json` is read once at startup. To rotate an application's key:
+  1. Add the new key's SHA-256 hex digest to that application's array in the Secret and run `kubectl rollout restart`
+     on the collector `Deployment` (two replicas and the `PodDisruptionBudget` keep traffic served during rollout).
+  2. Switch the backend application to send the new raw key.
+  3. Remove the old digest from the Secret and run `kubectl rollout restart` again.
+
+## Configuration
+
+`loadConfig(env, files)` reads the variables below and fails closed before the server opens its listening port whenever
+storage configuration, `keys.json`, or any of the three storage owner roles is missing or invalid (design D10):
+
+| Variable | Required / Default | Allowed values and notes |
+|---|---|---|
+| `COLLECTOR_ENV` | Required | `live` or `local`. |
+| `COLLECTOR_DB_MODE` | Default `iam` | `iam` or `local`. `local` is refused whenever `COLLECTOR_ENV=live`. |
+| `COLLECTOR_DB_HOST` | Required in `iam` mode | RDS PostgreSQL hostname (verified against the server certificate). |
+| `COLLECTOR_DB_PORT` | Default `5432` (`iam` mode) | Integer `1..65535`. |
+| `COLLECTOR_DB_NAME` | Required in `iam` mode | Target PostgreSQL database name. |
+| `COLLECTOR_DB_USER` | Required in `iam` mode | IAM database user (e.g. `collector_writer`). |
+| `COLLECTOR_AWS_REGION` | Required in `iam` mode unless `AWS_REGION` is set | AWS region for `@aws-sdk/rds-signer`. |
+| `AWS_REGION` | Fallback for `COLLECTOR_AWS_REGION` | Standard AWS SDK region environment variable. |
+| `COLLECTOR_DB_MAX_LIFETIME_SECONDS` | Default `600` (`iam` mode) | Integer `1..899` (strictly below the 15-minute IAM token lifetime). |
+| `COLLECTOR_DB_URL` | Required in `local` mode | `postgres:` or `postgresql:` URL for local/CI databases; forbidden when `COLLECTOR_ENV=live` or `COLLECTOR_DB_MODE=iam`. |
+| `COLLECTOR_DB_PASSWORD` | Forbidden in `live` / `iam` mode | Explicitly checked and refused whenever `COLLECTOR_ENV=live` or `COLLECTOR_DB_MODE=iam`. |
+| `PGPASSWORD` | Forbidden in `live` / `iam` mode | Explicitly checked and refused whenever `COLLECTOR_ENV=live` or `COLLECTOR_DB_MODE=iam`. |
+| `COLLECTOR_HOST` | Default `0.0.0.0` | Non-empty bind host for the HTTP ingress server. |
+| `COLLECTOR_PORT` | Default `8080` | Integer `0..65535` for the HTTP ingress port. |
+| `COLLECTOR_API_KEYS_FILE` | Required | Path to the mounted read-only `keys.json` hash file. |
+| `COLLECTOR_DATA_OWNER` | Required | Named data owner role (1..128 non-blank characters). |
+| `COLLECTOR_RETENTION_AUTHORITY` | Required | Named retention and deletion authority role (1..128 non-blank characters). |
+| `COLLECTOR_KEY_OWNER` | Required | Named key owner role (1..128 non-blank characters). |
+| `COLLECTOR_STORED_RETENTION_CLASSES` | Default `operational_short` | Comma-separated non-empty subset of `operational_short`, `security_standard`, `security_elevated`. Undeclared classes are declined with `422` (`COLLECTOR_RETENTION_CLASS_DECLINED`), never shortened. |
+| `COLLECTOR_REQUEST_TIMEOUT_MS` | Default `10000` | Integer `100..60000` bounding per-request stream read duration. |
 
 ## Storage
 
@@ -12,7 +99,7 @@ ingress, the API-key authenticator, the image and the manifests. The library sta
 It keeps the embedded SQLite backend's semantics, and one conformance suite runs every port case against both backends.
 
 - A write is `failed` only when PostgreSQL guarantees it had no effect. Anything else after the write was sent,
-  including a dropped connection, is `indeterminate`.
+  including a dropped connection or SQLSTATE `40003`, is `indeterminate`.
 - **IAM mode (`mode: "iam"`):** authenticates each new pooled connection with a short-lived IAM token from
   `@aws-sdk/rds-signer`, caps pooled connection lifetime strictly below the token's 15-minute (900-second) validity
   (default `600` seconds), and verifies the server certificate and host name (`verify-full`, TLS 1.2+) against the
@@ -24,6 +111,19 @@ It keeps the embedded SQLite backend's semantics, and one conformance suite runs
 `migrate(client, { writerRole })` creates `audit_records` and grants the writer role `SELECT` and `INSERT` only,
 revoking anything else on every run. The Kubernetes Job runs it once as the migrator role, before the server
 starts. On RDS, the owner's one-off bootstrap creates both roles with `rds_iam` first.
+
+## Known Limits
+
+- **VACUUM residue:** PostgreSQL retains dead row versions on disk after `DELETE` until `VACUUM` / `VACUUM FULL`
+  reclaims them; SQLite's `secure_delete` guarantee does not carry over. The separate retention deletion job (#987)
+  handles scheduled deletion and post-purge reclamation.
+- **RDS backups and snapshots:** Automated RDS backups (bounded to 1-day retention) and any manual snapshot hold copies
+  outside the collector's storage port and beyond `deleteExpired`. No manual snapshots are taken for the PoC.
+- **Traffic from the load balancer to the pod:** TLS from backend senders terminates at the internal AWS load balancer
+  with an ACM certificate; traffic from the load balancer to the collector pod is unencrypted inside the VPC, restricted
+  by Kubernetes `NetworkPolicy` and security groups. End-to-end pod TLS stays open for after the PoC.
+- **Backend-only senders:** The ingress endpoint is internal-only and reachable only by backend services inside the
+  deployment network. No API key is ever issued to a browser, mobile, or other front-end client.
 
 ## Checks
 

@@ -1,6 +1,6 @@
-// The deployable collector service (design D1). Slice 1 ships its storage:
-// PostgreSQL behind the collector's port, IAM/TLS database connections, and
-// the migration that creates the schema.
+// The deployable collector service (design D1): PostgreSQL storage with IAM/TLS
+// connections, schema migration, API-key authentication, configuration loading,
+// and the HTTP ingress endpoint.
 
 export { createPostgresStorage } from "./postgres-storage.js";
 export type {
@@ -17,3 +17,20 @@ export { DatabaseConfigurationError, loadDatabaseConfig } from "./postgres-conne
 export type { LoadDatabaseConfigResult } from "./postgres-connection.js";
 export { migrate } from "./migrate.js";
 export type { MigrationClient, MigrationOptions } from "./migrate.js";
+export { createApiKeyAuthenticator } from "./api-key-authenticator.js";
+export type { ApiKeyHashEntry } from "./api-key-authenticator.js";
+export { ServerConfigurationError, loadConfig } from "./config.js";
+export type {
+  CollectorServerConfig,
+  ConfigFileReader,
+  ConfigFileSource,
+  LoadConfigResult,
+  NonEmptyStoredRetentionClasses,
+} from "./config.js";
+export { startCollectorServer } from "./http-server.js";
+export type {
+  CollectorServerAddress,
+  CollectorServerDependencies,
+  CollectorServerHandle,
+  RequestLogEntry,
+} from "./http-server.js";
