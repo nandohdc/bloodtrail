@@ -43,6 +43,8 @@
     "pg": "8.23.1"
   },
   "devDependencies": {
+    "@bloodtrail/security-audit-sdk-core": "file:../security-audit-sdk-core",
+    "@bloodtrail/security-audit-sdk-node": "file:../security-audit-sdk-node",
     "@types/node": "24.2.0",
     "@types/pg": "8.23.1",
     "typescript": "5.9.2"

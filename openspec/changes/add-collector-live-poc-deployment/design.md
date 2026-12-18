@@ -260,6 +260,31 @@ backend. From the load balancer to the pod, traffic stays inside the VPC (see Ri
 - **An HTTP framework.** It is one route, and every dependency is attack surface the owner limited to
   two packages.
 
+HTTP ingress and configuration, minor choices made under #981:
+- **Response payloads and headers:** `GET /healthz` returns `200` with `{"status":"ok"}` and `Cache-Control: no-store`.
+  Ingress rejections return `{"error":{"code","category","path"}}` from the closed `CollectorIngress` diagnostic
+  vocabulary; unsupported routes return `404` (`{"error":"not_found"}`); unsupported methods on `/v1/events` or
+  `/healthz` return `405` (`{"error":"method_not_allowed"}`) with `Allow`. Authentication (`401`) and size (`413`)
+  rejections pause the request stream and respond with `Connection: close` and an explicit `Content-Length` without
+  draining remaining request bytes; clients that continue writing multi-megabyte bodies after early refusal may see a
+  TCP reset (`EPIPE`/`ECONNRESET`) before reading the reply (the Node binding refuses bodies above `65,536` bytes
+  before sending).
+- **Request stream handoff and timeout:** `POST /v1/events` passes `req.iterator({ destroyOnReturn: false })` to
+  `CollectorIngress.submit()` so early termination after `event_max_bytes` detaches without tearing down the
+  response socket. Duplicate `Authorization` headers in `req.rawHeaders` map to `COLLECTOR_AUTH_MALFORMED` (`401`).
+  `createServer` receives `requestTimeout`, `headersTimeout` (both set to `COLLECTOR_REQUEST_TIMEOUT_MS`), and
+  `connectionsCheckingInterval: Math.min(1000, requestTimeoutMs)` so stalled requests time out promptly (`408`).
+  Client aborts mid-body (`!req.complete` or reset errors) destroy the response without emitting a `500`, while
+  unexpected server errors after body completion return `500` `{"error":"internal_error"}` and invoke the log hook.
+- **Environment variables (`loadConfig(env, files)`):** composes `loadDatabaseConfig(env)` (D5) with
+  `COLLECTOR_HOST` (default `"0.0.0.0"`), `COLLECTOR_PORT` (integer `0..65535`, default `8080`),
+  `COLLECTOR_REQUEST_TIMEOUT_MS` (integer `100..60000`, default `10000`), `COLLECTOR_API_KEYS_FILE` (required),
+  `COLLECTOR_DATA_OWNER`, `COLLECTOR_RETENTION_AUTHORITY`, `COLLECTOR_KEY_OWNER` (all three required, 1..128
+  non-blank characters), and `COLLECTOR_STORED_RETENTION_CLASSES` (comma-separated non-empty subset of the three
+  storable classes, defaulting to `operational_short`).
+- **Server built-in allowlist:** `scripts/gate-policy.mjs` widens `APPROVED_BUILTINS` to
+  `["node:crypto", "node:fs", "node:http", "node:url"]`; `APPROVED_HOST_GLOBALS` remains empty.
+
 ### D9. Counters and content-free request logs
 
 - **Counters.** The collector's existing `metrics()` counters are served in Prometheus text format on
@@ -308,6 +333,15 @@ must never sit behind this endpoint.
   the pods: add the new hash and run `kubectl rollout restart`, switch the application to the new key, then
   remove the old hash and restart again. Two replicas and the `PodDisruptionBudget` keep each restart free
   of downtime.
+
+API-key file format and verification, minor choices made under #981:
+- **`keys.json` schema:** a non-empty JSON object mapping each application name (`/^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/`)
+  to either a single 64-character hex SHA-256 digest or a non-empty array of 64-character hex SHA-256 digests (so an
+  application can hold old and new hashes simultaneously during rotation). Duplicate hashes across entries are rejected
+  at startup.
+- **Authorization header:** `Authorization: ApiKey <key>` matches the scheme case-insensitively (`apikey`), requires a
+  non-empty key of at most 4,096 characters with no whitespace or control characters, hashes the UTF-8 key with SHA-256,
+  and compares the 32-byte digest with `crypto.timingSafeEqual` against every configured entry without short-circuiting.
 
 ### D8. Packaging, manifests and CI
 
@@ -375,13 +409,17 @@ pushed bytes are exactly the bytes the local PoC exercised.
 - **Two deep modules.**
   - `createPostgresStorage(config, { signer })` returns the storage port plus `close()`. The pool, IAM
     tokens, TLS and connection lifetime stay internal, and the signer is the only injected dependency.
-  - `startCollectorServer(config, { storage, log })` returns `{ address, close() }`.
-  - A pure `loadConfig(env, files)` returns a result and never exits. `main.ts` is the only code that exits.
-- **One synthetic-delivery module.** A dev-only `deliverSyntheticEvent({ endpoint, apiKey, tenant })` builds
-  one synthetic event with the SDK core as `operational_short`, delivers it through the Node binding's
-  handoff, fetch exchange and bounded retry, and returns the handoff's report. It imports both SDK packages by
-  package name, so three callers share it: the server conformance tests (task 3.3), the local PoC (task 4.3)
-  and the tarball proof (task 4.6), which then exercises the same code against the packed packages.
+  - `startCollectorServer(config, { storage, log })` returns `{ address, close() }` (and `metrics()` exposing the
+    collector's read-only counters).
+  - A pure `loadConfig(env, files)` composes `loadDatabaseConfig(env)` (the database sub-loader added in #980), returns
+    a closed result union, and never exits. `main.ts` (wired with the container entrypoint in slice 3 after task 3.4)
+    is the only code that exits.
+- **One synthetic-delivery module.** A dev-only `deliverSyntheticEvent({ endpoint, apiKey, tenant })` in
+  `scripts/deliver-synthetic-event.mjs` builds one synthetic event with the SDK core as `operational_short` (using
+  `dataPolicyContext({ retention_class })`), delivers it through the Node binding's handoff, fetch exchange and bounded
+  retry, and returns `{ result, event }`. It imports both SDK packages by package name, so three callers share it: the
+  server conformance tests (task 3.3), the local PoC (task 4.3) and the tarball proof (task 4.6), which then exercises
+  the same code against the packed packages.
 - **Tests live at five seams only:**
   - the collector's `submit()`;
   - the storage port, through one conformance suite over both backends;

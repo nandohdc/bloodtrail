@@ -203,17 +203,35 @@
 
 ## 3. Slice 2: HTTP endpoint and API-key authenticator
 
-- [ ] 3.1 Implement the API-key authenticator over a mounted `keys.json` of application name to SHA-256 hash, using
+- [x] 3.1 Implement the API-key authenticator over a mounted `keys.json` of application name to SHA-256 hash, using
   `timingSafeEqual`. Verify with tests that a missing, malformed or unknown key is rejected before the body is read,
   that the sender identity is the application name, and that no key value appears in any output, log or metric.
-- [ ] 3.2 Implement `POST /v1/events` and `GET /healthz` on `node:http`, handing the request stream to `submit()`
+
+  Completed in P6 (#981): added `src/api-key-authenticator.ts` (`createApiKeyAuthenticator`) and `keys.json` loading in
+  `src/config.ts` (`loadConfig`), comparing SHA-256 digests with `crypto.timingSafeEqual` across every configured entry
+  without short-circuiting and resolving `senderIdentity` to the configured application name. Tests `A1`–`A6` in
+  `tests/api-key-authenticator.test.ts` (seams S1 and S3) fail against merge base `4849b47` and pass on the P6
+  branch, proving zero body bytes are read on missing/malformed/unknown keys, dual-hash key rotation preserves sender
+  identity, and no API key sentinel or hash appears in any outcome, diagnostic, or metric.
+- [x] 3.2 Implement `POST /v1/events` and `GET /healthz` on `node:http`, handing the request stream to `submit()`
   with the design D6 status and acknowledgment mapping. Make startup fail before listening when storage or any owner
   role is missing (D10). Verify with tests over a real socket that:
   - every ingress outcome gets its fixed status and body;
   - an oversized body is not buffered past the cap;
   - health discloses nothing;
   - the server never listens without storage.
-- [ ] 3.3 Add `deliverSyntheticEvent` (design D13), then conformance tests that use it to drive the D11 composition
+
+  Completed in P6 (#981): added `src/http-server.ts` (`startCollectorServer`) and `src/config.ts` (`loadConfig`),
+  passing `req.iterator({ destroyOnReturn: false })` straight to `CollectorIngress.submit()` with the design D6 status
+  and acknowledgment map, bounded `requestTimeout`/`headersTimeout`/`connectionsCheckingInterval`, and D10 pre-listen
+  refusal when storage or any owner role is missing. Real-socket tests `H1`–`H7`, `H9`, and `H10` in
+  `tests/http-server.test.ts` fail against merge base `4849b47` and pass on the P6 branch, proving every reachable D6
+  status/body (`201`, `200`, `401`, `413`, `400`, `422` schema/version/retention/scope, `409`, `503`
+  failed/indeterminate, `500` internal error with log entry; `429` deduplication capacity is unreachable with storage
+  enabled per D6), early `413` termination past `65,536` bytes, zero-body-byte `401` rejection, content-free
+  `GET /healthz`, client-abort recovery, stalled-stream request timeout (`408`), and closed-port verification on
+  missing storage or owners.
+- [x] 3.3 Add `deliverSyntheticEvent` (design D13), then conformance tests that use it to drive the D11 composition
   (`createHttpDeliveryHandoff` over `createFetchHttpExchange` with `createBoundedDeliveryRetry`), as dev
   dependencies, against the real server over `PostgresStorage` on the CI container. The tests send the three live
   PoC events built by the SDK core as `operational_short`. Verify that:
@@ -222,12 +240,29 @@
   - every other rejection is permanent;
   - with two server instances sharing one database, one event gives one `persisted` and one duplicate acknowledged
     `persisted`.
+
+  Completed in P6 (#981): added `@bloodtrail/security-audit-sdk-core` and `@bloodtrail/security-audit-sdk-node` as
+  local `file:` devDependencies, added the shared dev-only `scripts/deliver-synthetic-event.mjs` (importing both SDKs
+  by package name only), and added conformance suite `DC1`–`DC5` in `tests/delivery-conformance.test.ts` (failing on
+  merge base `4849b47` and passing across 80/80 server tests on PostgreSQL 17 with `96.88%` lines / `89.24%`
+  branches / `97.71%` funcs; `npm audit --omit=dev` and `--audit-level=low` report `0` vulnerabilities). Proves all
+  three live PoC events (`authentication.succeeded`, `authentication.failed`, `session.created`) as
+  `operational_short` and their retries are `acknowledged`, storage failures/indeterminate writes retry and recover or
+  exhaust, non-storage rejections (`400`, `401`, `409`, `422`) are `non_retryable` with zero retries, and two server instances
+  sharing one PostgreSQL 17 database produce one `persisted` and one duplicate acknowledged `persisted` sequentially
+  and concurrently.
 - [ ] 3.4 Add the metrics port and the per-request log line (D9). Verify with sentinel values in the body, key,
   sender and tenant that no sentinel appears in any log line or metric, and that the metrics port is not on the
   load-balanced `Service`.
-- [ ] 3.5 Write the server README: endpoints, statuses, key rotation, configuration, and the known limits (VACUUM
+- [x] 3.5 Write the server README: endpoints, statuses, key rotation, configuration, and the known limits (VACUUM
   residue, backups, traffic from the load balancer to the pod, backend-only senders). Verify that each documented configuration variable
   is one the server reads.
+
+  Completed in P6 (#981): documented endpoints, D6 status/Node SDK acknowledgment table, `keys.json` format and
+  zero-downtime key rotation, all 20 configuration variables read by `loadConfig`/`loadDatabaseConfig`, storage
+  semantics, and all four known limits in `packages/security-audit-collector-server/README.md`. Test `H8` in
+  `tests/http-server.test.ts` parses the README Configuration table and verifies via an `env` Proxy passed to
+  `loadConfig` that every documented variable is read by the server.
 
 ## 4. Slice 3: image, manifests, local PoC
 

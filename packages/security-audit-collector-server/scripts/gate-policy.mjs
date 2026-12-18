@@ -20,9 +20,11 @@ export const RUNTIME_DEPENDENCIES = Object.freeze([
 
 // Node built-ins authored runtime code may import. Widened explicitly per slice
 // in review: task 2.7 (#980) adds `node:fs` (reading the bundled RDS global CA
-// PEM) and `node:url` (resolving the bundled PEM path and validating local DB
-// connection URLs).
-export const APPROVED_BUILTINS = new Set(["node:fs", "node:url"]);
+// PEM and mounted API keys) and `node:url` (resolving the bundled PEM path and
+// validating local DB connection URLs); tasks 3.1-3.2 (#981) add `node:crypto`
+// (SHA-256 and `timingSafeEqual` for API-key authentication) and `node:http`
+// (plain HTTP ingress server).
+export const APPROVED_BUILTINS = new Set(["node:crypto", "node:fs", "node:http", "node:url"]);
 
 // Integrations that stay unauthorized even here: no exporter, SIEM, analytics,
 // detection, browser telemetry, queue, outbox, cryptographic chaining or
