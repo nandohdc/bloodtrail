@@ -116,19 +116,79 @@ Red run before any implementation change (`node --test openspec/tests/design-pat
 - [x] 4.3 Red-proof: run the final group-2 tests against the merge base's implementation, and verify that every new
   test fails there.
   Verified in disposable clone checked out at `f54a05cf17653a2dfd3d21a53709d7915243dae4` with final `owner-decision-quote.test.mjs`: `0/15` passed, `15/15` failed (`exit 1`).
-- [ ] 4.4 The owner merges the implementation PR as a merge commit. Record the implementation commits and the merge
+- [x] 4.4 The owner merges the implementation PR as a merge commit. Record the implementation commits and the merge
   commit here.
+  Merged PR [#1017](https://github.com/nandohdc/bloodtrail/pull/1017) at `2026-12-17T13:19:40Z` (merge commit
+  `8c0a01230babe7bc3184c27394a63d4dd4fd76d3` on `origin/main`; implementation commits:
+  `87693e7ffb240d9643366214bd76c91b5ba6a8b9`, `ffc4cea6a0fba02e55caa06dce99f5a7ab964b17`,
+  `1390085e108105f2c76514270bd2742d71ed9789`, `eb74e08ad737c4c8c1a6ba19322b52fb6293ebd1`,
+  `ef5a4d610c159f347a8ca04b04fda7e7a9940485`, `6a621c20b21285b11425e689ab239797bae7ca41`,
+  `1762ea937b92e531f6a008ba5add73d4eb766c9a`, `a566282b038c5a64878bc6659565022d3efabf9b`,
+  `e4295c13ff140766297dcb89ec2b2af22ddce5c7`).
 
 ## 5. Fold
 
-- [ ] 5.1 In a separate PR, fold this change's deltas into the three canonical specs. Verify:
+- [x] 5.1 In a separate PR, fold this change's deltas into the three canonical specs. Verify:
   - every existing scenario name is kept;
   - `openspec validate --all --strict` passes;
   - each folded file is byte-identical to what `openspec archive` produces from the implementation merge in a
     disposable copy.
-- [ ] 5.2 In the same PR, amend the unfolded signature language in `correct-sequential-authorization-lifecycle` and
-  `define-normative-precedence-lifecycle` (D6), and update F's `R3-T038` pin for the folded capabilities. Run F's
-  step verifier before and after the edit. If it rejects the edit, stop for the owner.
+
+  Folded the three canonical specs from `8c0a01230babe7bc3184c27394a63d4dd4fd76d3` in a disposable archive copy
+  (`TZ=UTC npx -y @fission-ai/openspec@1.9.0 archive replace-governance-signatures-with-quoted-decisions --yes`) and
+  copied them byte-identically (`cmp -s`):
+  - `openspec/specs/change-governance/spec.md` (`14cb674c461ece5ef805b3c42a3727f1a94f2329`; `68` scenarios, all `55` prior scenarios kept, `0` duplicates, `0` delta headers);
+  - `openspec/specs/contract-reuse-assessment/spec.md` (`3bd5e2183cf064df3bc1d70b7a1081d63b53d13d`; `33` scenarios, all `32` prior scenarios kept, `0` duplicates, `0` delta headers);
+  - `openspec/specs/software-design-pattern-governance/spec.md` (`0b42cf2f98dfa6a300c1b3d8aaad6d934045d9d1`; `148` scenarios, all `148` prior scenarios kept, `0` duplicates, `0` delta headers, `R15` positioned between `R14` and `R16`).
+- [x] 5.2 In the same PR, amend the unfolded signature language in `correct-sequential-authorization-lifecycle`
+  (D6), and update F's `R3-T038` pin for the folded capabilities. Run F's step verifier before and after the edit. If
+  it rejects the edit, stop for the owner. *(The `define-normative-precedence-lifecycle` half is split to open
+  task `5.2b` and tracked in [#1020](https://github.com/nandohdc/bloodtrail/issues/1020).)*
+
+  - In response to STOP record https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7812882116, on
+    `2026-12-17T23:33:20Z` the owner (`nandohdc`) **typed** in
+    https://github.com/nandohdc/bloodtrail/issues/1004#issuecomment-7824651579:
+    `"1A, 2A. For 1A: record in D6/5.2 that the define-normative-precedence-lifecycle delta amendment is deferred to a new authorization record, not dropped. For 2A: list in the PR body and 5.2 that V03b failed from S2 drift and that verify-f-step.mjs has no fold step, plus the gates used in its place."`
+  - Amended `openspec/changes/correct-sequential-authorization-lifecycle/specs/change-governance/spec.md` in place
+    (preserving every requirement and scenario heading; `openspec@1.9.0 validate correct-sequential-authorization-lifecycle --strict`
+    passes).
+  - The `define-normative-precedence-lifecycle` delta amendment (`specs/change-governance/spec.md` blob
+    `8e59a7f260f1b35fc3fd49074a5587af17a163fa`, `specs/software-design-pattern-governance/spec.md` blob
+    `7ce68684a6fc765779c45c3327fd20a32f78f584`) is **deferred to a new authorization record, not dropped** (tracked
+    in open task `5.2b` and [#1020](https://github.com/nandohdc/bloodtrail/issues/1020)), because
+    `openspec/changes/define-normative-precedence-lifecycle/authorizations/cb-018-r3-apply.json` pins those exact
+    blobs in `authorized_delta_objects`; editing them without a new authorization record demotes them to
+    `PROPOSED_CANDIDATE_DELTA` (failing `R3-T038`) and triggers `define-normative-precedence-lifecycle` merge-stage
+    failures (`lifecycle-stage-not-ready`, `review-binding-*`).
+  - Updated `FOLDED_SINCE_BASE` in `openspec/tests/design-pattern-governance/mutation-assurance.test.mjs` (`R3-T038`)
+    for `"change-governance": "14cb674c461ece5ef805b3c42a3727f1a94f2329"` and
+    `"software-design-pattern-governance": "0b42cf2f98dfa6a300c1b3d8aaad6d934045d9d1"` (failed before update on
+    `14cb674c461ece5ef805b3c42a3727f1a94f2329 !== 80423e2d756b242b7bdb4b5fb98258eb082f76ed`; passes after).
+  - `cb-018-sequential-authorization-refreeze-r4/tools/verify-f-step.mjs` against base `e790030cb0822218483c678547c8b99764ee033b`
+    returned `VERDICT=REJECT` (`exit 1`) both before (isolated F-delta edit against `8c0a0123`) and after S3 edits:
+    - `V03b-base-checker-equals-the-trusted-copy` failed from S2 drift (`authorization-discovery.mjs` and
+      `model.mjs` modified in PR `#1017` since `18529e68`, while `r4` pins `trusted-checker-18529e68`);
+    - `V09-step-perimeter` rejects the S3 PR because `verify-f-step.mjs` has no fold step (on the isolated F-delta
+      edit, `V06`–`V09`, `V11`–`V12`, and `V15` passed, confirming no F delta-blob pin).
+  - Gates used in place of `verify-f-step.mjs` (recorded with exact exit codes on PR `#1019`):
+    `npx -y @fission-ai/openspec@1.9.0 validate --all --strict`, disposable `TZ=UTC openspec@1.9.0 archive` byte-identity
+    and re-archive sync check, `node openspec/scripts/generate-assessment.mjs --change replace-governance-signatures-with-quoted-decisions --check`,
+    `node openspec/scripts/check-design-pattern-governance.mjs` (`--phase assessment` and `--phase final --base origin/main`),
+    `node openspec/scripts/run-governance-dual-check.mjs --base e790030cb0822218483c678547c8b99764ee033b`,
+    `node openspec/scripts/check-normative-precedence.mjs` (`--stage candidate` and `--stage merge`),
+    `node openspec/scripts/contract-reuse/check.mjs` across all 5 active changes,
+    `node --test openspec/tests/design-pattern-governance/*.test.mjs`,
+    `node --test openspec/tests/contract-reuse/*.test.mjs`,
+    `node --test .github/scripts/*.test.mjs`, `node .github/scripts/check-package-discovery.mjs`,
+    `node .github/scripts/check-contract-version-currency.mjs`, `node .github/scripts/run-active-harness-tests.mjs`,
+    `node packages/security-audit-sdk-core/scripts/check-git-state.mjs`, `make`, and `make governance-gates`.
+- [ ] 5.2b *(Deferred from `5.2`, tracked in [#1020](https://github.com/nandohdc/bloodtrail/issues/1020), must complete before G6 archives `define-normative-precedence-lifecycle`)*
+  Under a new authorization record, amend the unfolded signature language in
+  `openspec/changes/define-normative-precedence-lifecycle/specs/change-governance/spec.md`
+  (`8e59a7f260f1b35fc3fd49074a5587af17a163fa`, lines 85/92/98/107/169) and
+  `openspec/changes/define-normative-precedence-lifecycle/specs/software-design-pattern-governance/spec.md`
+  (`7ce68684a6fc765779c45c3327fd20a32f78f584`, lines 182/196) so G6's archive cannot re-introduce signature
+  requirements into the canonical specs.
 - [ ] 5.3 The owner merges the fold PR as a merge commit. Record the merge commit here.
 
 ## 6. Archive
