@@ -27,11 +27,13 @@ const MAX_KEY_LENGTH = 4_096;
 const API_KEY_SCHEME = "apikey";
 
 export function isValidApplicationName(value: unknown): value is string {
-  return typeof value === "string" && APPLICATION_NAME_PATTERN.test(value);
+  if (typeof value !== "string") return false;
+  return APPLICATION_NAME_PATTERN.test(value);
 }
 
 export function isValidSha256Hex(value: unknown): value is string {
-  return typeof value === "string" && SHA256_HEX_PATTERN.test(value);
+  if (typeof value !== "string") return false;
+  return SHA256_HEX_PATTERN.test(value);
 }
 
 function decodeHexDigest(hex: string): Uint8Array {
@@ -42,32 +44,38 @@ function decodeHexDigest(hex: string): Uint8Array {
   return bytes;
 }
 
+function compileSingleEntry(entry: ApiKeyHashEntry, seenHashes: Set<string>): CompiledKeyEntry {
+  if (!isValidApplicationName(entry.application)) {
+    throw new Error("API key application name is invalid");
+  }
+  if (!isValidSha256Hex(entry.sha256Hex)) {
+    throw new Error("API key hash must be a 64-character hex SHA-256 digest");
+  }
+  const normalizedHex = entry.sha256Hex.toLowerCase();
+  if (seenHashes.has(normalizedHex)) {
+    throw new Error("duplicate API key hash is not permitted");
+  }
+  seenHashes.add(normalizedHex);
+  return { application: entry.application, digest: decodeHexDigest(normalizedHex) };
+}
+
 function compileEntries(entries: ReadonlyArray<ApiKeyHashEntry>): ReadonlyArray<CompiledKeyEntry> {
   if (!Array.isArray(entries) || entries.length === 0) {
     throw new Error("at least one API key entry is required");
   }
   const seenHashes = new Set<string>();
-  const compiled: CompiledKeyEntry[] = [];
-  for (const entry of entries) {
-    if (!isValidApplicationName(entry.application)) {
-      throw new Error("API key application name is invalid");
-    }
-    if (!isValidSha256Hex(entry.sha256Hex)) {
-      throw new Error("API key hash must be a 64-character hex SHA-256 digest");
-    }
-    const normalizedHex = entry.sha256Hex.toLowerCase();
-    if (seenHashes.has(normalizedHex)) {
-      throw new Error("duplicate API key hash is not permitted");
-    }
-    seenHashes.add(normalizedHex);
-    compiled.push({ application: entry.application, digest: decodeHexDigest(normalizedHex) });
-  }
-  return compiled;
+  return entries.map((entry) => compileSingleEntry(entry, seenHashes));
 }
 
 type ParsedAuthorization =
   | { readonly kind: "ok"; readonly rawKey: string }
   | { readonly kind: "rejected"; readonly reason: "missing" | "malformed" };
+
+function isValidKeyToken(rawKey: string): boolean {
+  if (rawKey.length === 0) return false;
+  if (rawKey.length > MAX_KEY_LENGTH) return false;
+  return !INVALID_TOKEN_CHARS.test(rawKey);
+}
 
 function parseAuthorizationHeader(header: string): ParsedAuthorization {
   const separator = header.indexOf(" ");
@@ -75,23 +83,24 @@ function parseAuthorizationHeader(header: string): ParsedAuthorization {
   const scheme = header.slice(0, separator).toLowerCase();
   if (scheme !== API_KEY_SCHEME) return { kind: "rejected", reason: "malformed" };
   const rawKey = header.slice(separator + 1);
-  if (rawKey.length === 0 || rawKey.length > MAX_KEY_LENGTH) {
-    return { kind: "rejected", reason: "malformed" };
-  }
-  if (INVALID_TOKEN_CHARS.test(rawKey)) {
-    return { kind: "rejected", reason: "malformed" };
-  }
+  if (!isValidKeyToken(rawKey)) return { kind: "rejected", reason: "malformed" };
   return { kind: "ok", rawKey };
+}
+
+function isAuthorizationCarrier(credentials: unknown): credentials is { readonly authorization?: unknown } {
+  if (typeof credentials !== "object") return false;
+  if (credentials === null) return false;
+  return "authorization" in credentials;
 }
 
 function extractAuthorization(credentials: unknown): ParsedAuthorization {
   if (credentials === undefined || credentials === null) {
     return { kind: "rejected", reason: "missing" };
   }
-  if (typeof credentials !== "object" || !("authorization" in credentials)) {
+  if (!isAuthorizationCarrier(credentials)) {
     return { kind: "rejected", reason: "malformed" };
   }
-  const header = (credentials as { readonly authorization?: unknown }).authorization;
+  const header = credentials.authorization;
   if (header === undefined) {
     return { kind: "rejected", reason: "missing" };
   }
@@ -99,6 +108,19 @@ function extractAuthorization(credentials: unknown): ParsedAuthorization {
     return { kind: "rejected", reason: "malformed" };
   }
   return parseAuthorizationHeader(header);
+}
+
+function matchConstantTime(
+  presentedDigest: Uint8Array,
+  entries: ReadonlyArray<CompiledKeyEntry>,
+): string | undefined {
+  let matchedApplication: string | undefined;
+  for (const entry of entries) {
+    if (timingSafeEqual(presentedDigest, entry.digest)) {
+      matchedApplication = entry.application;
+    }
+  }
+  return matchedApplication;
 }
 
 class ApiKeyAuthenticator implements Authenticator {
@@ -114,16 +136,11 @@ class ApiKeyAuthenticator implements Authenticator {
       return { kind: "rejected", reason: parsed.reason };
     }
     const presentedDigest = createHash("sha256").update(parsed.rawKey, "utf8").digest();
-    let matchedApplication: string | undefined;
-    for (const entry of this.#entries) {
-      if (timingSafeEqual(presentedDigest, entry.digest)) {
-        matchedApplication = entry.application;
-      }
-    }
-    if (matchedApplication === undefined) {
+    const matched = matchConstantTime(presentedDigest, this.#entries);
+    if (matched === undefined) {
       return { kind: "rejected", reason: "invalid" };
     }
-    return { kind: "verified", identity: matchedApplication };
+    return { kind: "verified", identity: matched };
   }
 }
 

@@ -14,7 +14,7 @@
 // - a storage failure (`failed`) or `indeterminate` write is retryable (`503`)
 //   and succeeds once storage recovers, or exhausts the retry budget;
 // - every other rejection (authentication 401, retention-declined 422, conflict 409,
-//   malformed/invalid 400/422) is permanent (`non_retryable`, zero retries);
+//   malformed/invalid 400/422, unresolved scope 422) is permanent (`non_retryable`, zero retries);
 // - two server instances sharing one PostgreSQL 17 database store exactly one
 //   record for one event: one `persisted` and one duplicate acknowledged `persisted`
 //   (both sequentially and concurrently).
@@ -42,10 +42,12 @@ import {
   loadConfig,
   startCollectorServer,
   type CollectorServerConfig,
+  type CollectorServerHandle,
 } from "../dist/index.js";
 import {
   buildSyntheticEvent,
   deliverSyntheticEvent,
+  type DeliverSyntheticEventOptions,
   type SyntheticLivePocEventKind,
 } from "../scripts/deliver-synthetic-event.mjs";
 import {
@@ -105,6 +107,94 @@ function failingThenRecoveringStorage(
   };
 }
 
+async function assertPermanentDelivery(options: DeliverSyntheticEventOptions): Promise<void> {
+  const scheduled: number[] = [];
+  const outcome = await deliverSyntheticEvent({
+    ...options,
+    maxAttempts: 3,
+    baseDelayMs: 1,
+    maxDelayMs: 5,
+    jitterSource: () => 0,
+    onAttemptScheduled: (n) => scheduled.push(n),
+  });
+  assert.equal(outcome.result.status, "non_retryable");
+  assert.equal(outcome.result.code, "http_permanent");
+  assert.equal(outcome.result.attempts, 1);
+  assert.deepEqual(scheduled, []);
+}
+
+async function assertDirectRetryPermanent(origin: string, event: SecurityAuditEvent): Promise<void> {
+  const scheduled: number[] = [];
+  const handoff = createHttpDeliveryHandoff({
+    path: "/v1/events",
+    exchange: createFetchHttpExchange({
+      origin,
+      timeoutMs: 5_000,
+      headers: { authorization: `ApiKey ${API_KEY}` },
+    }),
+  });
+  const retry = createBoundedDeliveryRetry({
+    handoff,
+    maxAttempts: 3,
+    baseDelayMs: 1,
+    maxDelayMs: 5,
+    jitterSource: () => 0,
+    timers: nodeTimers,
+    observability: { onAttemptScheduled: (n) => scheduled.push(n) },
+  });
+  const result = await retry.deliver(event);
+  assert.equal(result.status, "non_retryable");
+  assert.equal(result.code, "http_permanent");
+  assert.equal(result.attempts, 1);
+  assert.deepEqual(scheduled, []);
+}
+
+async function assertRecordStored(port: StoragePort, event: Readonly<SecurityAuditEvent>): Promise<void> {
+  const scope: StorageScope = { kind: "tenant", tenantId: SYNTHETIC_TENANT };
+  const stored = await port.get(scope, event.event.id);
+  assert.equal(stored.kind, "found");
+  if (stored.kind === "found") {
+    assert.equal(stored.record.body, JSON.stringify(event));
+  }
+}
+
+async function exerciseSharedDatabaseInstances(
+  serverA: CollectorServerHandle,
+  serverB: CollectorServerHandle,
+  verifierStorage: StoragePort,
+): Promise<void> {
+  const endpointA = `http://${serverA.address.host}:${serverA.address.port}/v1/events`;
+  const endpointB = `http://${serverB.address.host}:${serverB.address.port}/v1/events`;
+
+  const sequentialEvent = await buildSyntheticEvent({
+    tenant: SYNTHETIC_TENANT,
+    eventKind: "authentication.succeeded",
+  });
+  const resA = await deliverSyntheticEvent({ endpoint: endpointA, apiKey: API_KEY, tenant: SYNTHETIC_TENANT, event: sequentialEvent });
+  const resB = await deliverSyntheticEvent({ endpoint: endpointB, apiKey: API_KEY, tenant: SYNTHETIC_TENANT, event: sequentialEvent });
+  assert.equal(resA.result.status, "acknowledged");
+  assert.equal(resB.result.status, "acknowledged");
+  assert.equal(serverA.metrics().persisted, 1);
+  assert.equal(serverA.metrics().deduplicated, 0);
+  assert.equal(serverB.metrics().persisted, 0);
+  assert.equal(serverB.metrics().deduplicated, 1);
+  await assertRecordStored(verifierStorage, sequentialEvent);
+
+  const concurrentEvent = await buildSyntheticEvent({
+    tenant: SYNTHETIC_TENANT,
+    eventKind: "session.created",
+  });
+  const [concA, concB] = await Promise.all([
+    deliverSyntheticEvent({ endpoint: endpointA, apiKey: API_KEY, tenant: SYNTHETIC_TENANT, event: concurrentEvent }),
+    deliverSyntheticEvent({ endpoint: endpointB, apiKey: API_KEY, tenant: SYNTHETIC_TENANT, event: concurrentEvent }),
+  ]);
+  assert.equal(concA.result.status, "acknowledged");
+  assert.equal(concB.result.status, "acknowledged");
+  assert.equal(serverA.metrics().persisted + serverB.metrics().persisted, 2);
+  assert.equal(serverA.metrics().deduplicated + serverB.metrics().deduplicated, 2);
+  await assertRecordStored(verifierStorage, concurrentEvent);
+}
+
 function registerConformanceCases(
   suiteName: string,
   skip: string | false,
@@ -142,7 +232,6 @@ function registerConformanceCases(
             assert.equal(stored.record.body, JSON.stringify(delivered.event));
           }
 
-          // Retry the exact same event after a simulated lost response: must be acknowledged as duplicate.
           const retried = await deliverSyntheticEvent({
             endpoint,
             apiKey: API_KEY,
@@ -174,7 +263,6 @@ function registerConformanceCases(
       );
       const server = await startCollectorServer(makeConfig(), { storage: flaky });
       const endpoint = `http://${server.address.host}:${server.address.port}/v1/events`;
-      const scope: StorageScope = { kind: "tenant", tenantId: SYNTHETIC_TENANT };
       const scheduled: number[] = [];
 
       try {
@@ -192,9 +280,7 @@ function registerConformanceCases(
         assert.equal(delivered.result.status, "acknowledged");
         assert.equal(delivered.result.attempts, 3);
         assert.deepEqual(scheduled, [1, 2]);
-
-        const stored = await opened.port.get(scope, delivered.event.event.id);
-        assert.equal(stored.kind, "found");
+        await assertRecordStored(opened.port, delivered.event);
       } finally {
         await server.close();
         await opened.dispose();
@@ -229,124 +315,39 @@ function registerConformanceCases(
       }
     });
 
-    test("DC4 every non-storage rejection (auth, retention, conflict, invalid schema) is permanent with zero retries", async () => {
+    test("DC4 every non-storage rejection (auth, retention, conflict, invalid schema, scope) is permanent with zero retries", async () => {
       const opened = await openStorage();
       const server = await startCollectorServer(makeConfig(), { storage: opened.port });
       const origin = `http://${server.address.host}:${server.address.port}`;
       const endpoint = `${origin}/v1/events`;
 
       try {
-        // 1. Unknown API key -> 401 -> non_retryable
-        const authScheduled: number[] = [];
-        const badAuth = await deliverSyntheticEvent({
-          endpoint,
-          apiKey: UNKNOWN_API_KEY,
-          tenant: SYNTHETIC_TENANT,
-          maxAttempts: 3,
-          baseDelayMs: 1,
-          maxDelayMs: 5,
-          jitterSource: () => 0,
-          onAttemptScheduled: (n) => authScheduled.push(n),
-        });
-        assert.equal(badAuth.result.status, "non_retryable");
-        assert.equal(badAuth.result.code, "http_permanent");
-        assert.equal(badAuth.result.attempts, 1);
-        assert.deepEqual(authScheduled, []);
+        await assertPermanentDelivery({ endpoint, apiKey: UNKNOWN_API_KEY, tenant: SYNTHETIC_TENANT });
+        await assertPermanentDelivery({ endpoint, apiKey: API_KEY, tenant: SYNTHETIC_TENANT, retentionClass: "security_standard" });
 
-        // 2. Undeclared retention class (security_standard) -> 422 -> non_retryable
-        const retScheduled: number[] = [];
-        const declinedRetention = await deliverSyntheticEvent({
-          endpoint,
-          apiKey: API_KEY,
-          tenant: SYNTHETIC_TENANT,
-          retentionClass: "security_standard",
-          maxAttempts: 3,
-          baseDelayMs: 1,
-          maxDelayMs: 5,
-          jitterSource: () => 0,
-          onAttemptScheduled: (n) => retScheduled.push(n),
-        });
-        assert.equal(declinedRetention.result.status, "non_retryable");
-        assert.equal(declinedRetention.result.code, "http_permanent");
-        assert.equal(declinedRetention.result.attempts, 1);
-        assert.deepEqual(retScheduled, []);
-
-        // 3. Conflict (same event.id with different payload) -> 409 -> non_retryable
         const firstEvent = await buildSyntheticEvent({ tenant: SYNTHETIC_TENANT });
-        const storedFirst = await deliverSyntheticEvent({
-          endpoint,
-          apiKey: API_KEY,
-          tenant: SYNTHETIC_TENANT,
-          event: firstEvent,
-          maxAttempts: 2,
-          baseDelayMs: 1,
-          maxDelayMs: 5,
-          jitterSource: () => 0,
-        });
+        const storedFirst = await deliverSyntheticEvent({ endpoint, apiKey: API_KEY, tenant: SYNTHETIC_TENANT, event: firstEvent });
         assert.equal(storedFirst.result.status, "acknowledged");
 
         const conflictingEvent = {
           ...firstEvent,
           service: { ...firstEvent.service, name: "conflicting-service-name" },
         } as unknown as SecurityAuditEvent;
-        const conflictScheduled: number[] = [];
-        const conflict = await deliverSyntheticEvent({
-          endpoint,
-          apiKey: API_KEY,
-          tenant: SYNTHETIC_TENANT,
-          event: conflictingEvent,
-          maxAttempts: 3,
-          baseDelayMs: 1,
-          maxDelayMs: 5,
-          jitterSource: () => 0,
-          onAttemptScheduled: (n) => conflictScheduled.push(n),
-        });
-        assert.equal(conflict.result.status, "non_retryable");
-        assert.equal(conflict.result.code, "http_permanent");
-        assert.equal(conflict.result.attempts, 1);
-        assert.deepEqual(conflictScheduled, []);
+        await assertPermanentDelivery({ endpoint, apiKey: API_KEY, tenant: SYNTHETIC_TENANT, event: conflictingEvent });
 
-        // 4. Schema-invalid event -> 422 -> non_retryable via handoff+fetch+retry directly
-        const invalidEvent = {
+        const invalidVersionEvent = {
           ...firstEvent,
           event: { ...firstEvent.event, id: "00000000-0000-4000-8000-000000000499" },
           schema: { name: "security-audit-event", version: "9.9.9" },
         } as unknown as SecurityAuditEvent;
-        const invalidScheduled: number[] = [];
-        const handoff = createHttpDeliveryHandoff({
-          path: "/v1/events",
-          exchange: createFetchHttpExchange({
-            origin,
-            timeoutMs: 5_000,
-            headers: { authorization: `ApiKey ${API_KEY}` },
-          }),
-        });
-        const retry = createBoundedDeliveryRetry({
-          handoff,
-          maxAttempts: 3,
-          baseDelayMs: 1,
-          maxDelayMs: 5,
-          jitterSource: () => 0,
-          timers: nodeTimers,
-          observability: { onAttemptScheduled: (n) => invalidScheduled.push(n) },
-        });
-        const invalidResult = await retry.deliver(invalidEvent);
-        assert.equal(invalidResult.status, "non_retryable");
-        assert.equal(invalidResult.code, "http_permanent");
-        assert.equal(invalidResult.attempts, 1);
-        assert.deepEqual(invalidScheduled, []);
+        await assertDirectRetryPermanent(origin, invalidVersionEvent);
 
-        // 5. Unresolved tenant scope -> 422 -> non_retryable
         const unresolvedScopeEvent = {
           ...firstEvent,
           event: { ...firstEvent.event, id: "00000000-0000-4000-8000-000000000498" },
           tenant: { scope: "tenant" },
         } as unknown as SecurityAuditEvent;
-        const scopeResult = await retry.deliver(unresolvedScopeEvent);
-        assert.equal(scopeResult.status, "non_retryable");
-        assert.equal(scopeResult.code, "http_permanent");
-        assert.equal(scopeResult.attempts, 1);
-        assert.deepEqual(invalidScheduled, []);
+        await assertDirectRetryPermanent(origin, unresolvedScopeEvent);
       } finally {
         await server.close();
         await opened.dispose();
@@ -384,85 +385,12 @@ describe("Two server instances sharing one PostgreSQL 17 database (task 3.3)", {
   test("DC5 two instances on one database give one persisted and one duplicate acknowledged persisted", async () => {
     const db = await createTestDatabase();
     await migrateAsMigrator(db);
-    const storageA = createPostgresStorage({
-      mode: "local",
-      environment: "local",
-      connectionString: db.urlAs(WRITER_ROLE),
-    });
-    const storageB = createPostgresStorage({
-      mode: "local",
-      environment: "local",
-      connectionString: db.urlAs(WRITER_ROLE),
-    });
+    const storageA = createPostgresStorage({ mode: "local", environment: "local", connectionString: db.urlAs(WRITER_ROLE) });
+    const storageB = createPostgresStorage({ mode: "local", environment: "local", connectionString: db.urlAs(WRITER_ROLE) });
     const serverA = await startCollectorServer(makeConfig(), { storage: storageA });
     const serverB = await startCollectorServer(makeConfig(), { storage: storageB });
-    const endpointA = `http://${serverA.address.host}:${serverA.address.port}/v1/events`;
-    const endpointB = `http://${serverB.address.host}:${serverB.address.port}/v1/events`;
-    const scope: StorageScope = { kind: "tenant", tenantId: SYNTHETIC_TENANT };
-
     try {
-      // Sequential delivery of one event to instance A then instance B
-      const sequentialEvent = await buildSyntheticEvent({
-        tenant: SYNTHETIC_TENANT,
-        eventKind: "authentication.succeeded",
-      });
-      const resA = await deliverSyntheticEvent({
-        endpoint: endpointA,
-        apiKey: API_KEY,
-        tenant: SYNTHETIC_TENANT,
-        event: sequentialEvent,
-      });
-      const resB = await deliverSyntheticEvent({
-        endpoint: endpointB,
-        apiKey: API_KEY,
-        tenant: SYNTHETIC_TENANT,
-        event: sequentialEvent,
-      });
-      assert.equal(resA.result.status, "acknowledged");
-      assert.equal(resB.result.status, "acknowledged");
-      assert.equal(serverA.metrics().persisted, 1);
-      assert.equal(serverA.metrics().deduplicated, 0);
-      assert.equal(serverB.metrics().persisted, 0);
-      assert.equal(serverB.metrics().deduplicated, 1);
-
-      const storedSequential = await storageB.get(scope, sequentialEvent.event.id);
-      assert.equal(storedSequential.kind, "found");
-      if (storedSequential.kind === "found") {
-        assert.equal(storedSequential.record.body, JSON.stringify(sequentialEvent));
-      }
-
-      // Concurrent delivery of one event to instance A and instance B simultaneously
-      const concurrentEvent = await buildSyntheticEvent({
-        tenant: SYNTHETIC_TENANT,
-        eventKind: "session.created",
-      });
-      const [concA, concB] = await Promise.all([
-        deliverSyntheticEvent({
-          endpoint: endpointA,
-          apiKey: API_KEY,
-          tenant: SYNTHETIC_TENANT,
-          event: concurrentEvent,
-        }),
-        deliverSyntheticEvent({
-          endpoint: endpointB,
-          apiKey: API_KEY,
-          tenant: SYNTHETIC_TENANT,
-          event: concurrentEvent,
-        }),
-      ]);
-      assert.equal(concA.result.status, "acknowledged");
-      assert.equal(concB.result.status, "acknowledged");
-
-      const totalPersisted = serverA.metrics().persisted + serverB.metrics().persisted;
-      const totalDeduplicated = serverA.metrics().deduplicated + serverB.metrics().deduplicated;
-      assert.equal(totalPersisted, 2, "across both events, exactly 2 persisted total");
-      assert.equal(totalDeduplicated, 2, "across both events, exactly 2 deduplicated total");
-
-      const storedConcurrent = await storageA.get(scope, concurrentEvent.event.id);
-      assert.equal(storedConcurrent.kind, "found");
-      if (storedConcurrent.kind === "found") {
-        assert.equal(storedConcurrent.record.body, JSON.stringify(concurrentEvent));
-      }
+      await exerciseSharedDatabaseInstances(serverA, serverB, storageB);
     } finally {
       await serverA.close();
       await serverB.close();

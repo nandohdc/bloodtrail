@@ -78,11 +78,36 @@ const CLOSE_ON_REJECTION_CATEGORIES: ReadonlySet<string> = new Set(["authenticat
 function isStoragePort(value: unknown): value is StoragePort {
   if (typeof value !== "object" || value === null) return false;
   const candidate = value as Record<string, unknown>;
-  return (
-    typeof candidate["put"] === "function"
-    && typeof candidate["get"] === "function"
-    && typeof candidate["deleteExpired"] === "function"
-  );
+  if (typeof candidate["put"] !== "function") return false;
+  if (typeof candidate["get"] !== "function") return false;
+  return typeof candidate["deleteExpired"] === "function";
+}
+
+function assertValidHost(host: unknown): void {
+  if (typeof host !== "string") {
+    throw new ServerConfigurationError("collector server host must be a non-empty string");
+  }
+  if (host.length === 0 || host.trim() !== host) {
+    throw new ServerConfigurationError("collector server host must be a non-empty string");
+  }
+}
+
+function assertValidPort(port: number): void {
+  if (!Number.isSafeInteger(port)) {
+    throw new ServerConfigurationError("collector server port must be an integer between 0 and 65535");
+  }
+  if (port < 0 || port > 65_535) {
+    throw new ServerConfigurationError("collector server port must be an integer between 0 and 65535");
+  }
+}
+
+function assertValidRequestTimeout(timeoutMs: number): void {
+  if (!Number.isSafeInteger(timeoutMs)) {
+    throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
+  }
+  if (timeoutMs < MIN_REQUEST_TIMEOUT_MS || timeoutMs > MAX_REQUEST_TIMEOUT_MS) {
+    throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
+  }
 }
 
 function validateServerParameters(
@@ -92,19 +117,9 @@ function validateServerParameters(
   if (!isStoragePort(dependencies?.storage)) {
     throw new ServerConfigurationError("storage is required before starting the collector server");
   }
-  if (typeof config?.host !== "string" || config.host.length === 0 || config.host.trim() !== config.host) {
-    throw new ServerConfigurationError("collector server host must be a non-empty string");
-  }
-  if (!Number.isSafeInteger(config.port) || config.port < 0 || config.port > 65_535) {
-    throw new ServerConfigurationError("collector server port must be an integer between 0 and 65535");
-  }
-  if (
-    !Number.isSafeInteger(config.requestTimeoutMs)
-    || config.requestTimeoutMs < MIN_REQUEST_TIMEOUT_MS
-    || config.requestTimeoutMs > MAX_REQUEST_TIMEOUT_MS
-  ) {
-    throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
-  }
+  assertValidHost(config?.host);
+  assertValidPort(config.port);
+  assertValidRequestTimeout(config.requestTimeoutMs);
 }
 
 function buildIngress(
@@ -189,25 +204,27 @@ function mapIngressResult(result: IngressResult): HttpReply {
   };
 }
 
-function routeRefusal(method: string | undefined, url: string | undefined): HttpReply | null {
-  if (url === HEALTHZ_PATH) {
-    if (method === "GET") {
-      return {
-        status: 200,
-        outcome: "healthz",
-        body: { status: "ok" },
-        closeConnection: false,
-        headers: { "cache-control": "no-store" },
-      };
-    }
+function healthzReply(method: string | undefined): HttpReply {
+  if (method === "GET") {
     return {
-      status: 405,
-      outcome: "method_not_allowed",
-      body: { error: "method_not_allowed" },
-      closeConnection: true,
-      headers: { allow: "GET" },
+      status: 200,
+      outcome: "healthz",
+      body: { status: "ok" },
+      closeConnection: false,
+      headers: { "cache-control": "no-store" },
     };
   }
+  return {
+    status: 405,
+    outcome: "method_not_allowed",
+    body: { error: "method_not_allowed" },
+    closeConnection: true,
+    headers: { allow: "GET" },
+  };
+}
+
+function routeRefusal(method: string | undefined, url: string | undefined): HttpReply | null {
+  if (url === HEALTHZ_PATH) return healthzReply(method);
   if (url !== EVENTS_PATH) {
     return {
       status: 404,
@@ -264,47 +281,45 @@ function emitLog(
   }
 }
 
+interface RequestContext {
+  readonly req: IncomingMessage;
+  readonly res: ServerResponse;
+  readonly log: CollectorServerDependencies["log"];
+  readonly startedAt: number;
+}
+
+function sendIfOpen(ctx: RequestContext, reply: HttpReply): void {
+  if (ctx.res.headersSent || ctx.res.destroyed) return;
+  writeReply(ctx.req, ctx.res, reply);
+  emitLog(ctx.log, reply.outcome, reply.status, ctx.startedAt);
+}
+
 function createRequestHandler(
   ingress: CollectorIngress,
   log: CollectorServerDependencies["log"],
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
-    void handleRequest(ingress, log, req, res);
+    void handleRequest(ingress, { req, res, log, startedAt: Date.now() });
   };
 }
 
-async function handleRequest(
-  ingress: CollectorIngress,
-  log: CollectorServerDependencies["log"],
-  req: IncomingMessage,
-  res: ServerResponse,
-): Promise<void> {
-  const startedAt = Date.now();
-  const immediate = routeRefusal(req.method, req.url);
+async function handleRequest(ingress: CollectorIngress, ctx: RequestContext): Promise<void> {
+  const immediate = routeRefusal(ctx.req.method, ctx.req.url);
   if (immediate !== null) {
-    writeReply(req, res, immediate);
-    emitLog(log, immediate.outcome, immediate.status, startedAt);
+    sendIfOpen(ctx, immediate);
     return;
   }
   try {
-    const credentials = extractCredentials(req);
-    const body = req.iterator({ destroyOnReturn: false }) as AsyncIterable<Uint8Array>;
-    const result = await ingress.submit({ credentials, body });
-    const reply = mapIngressResult(result);
-    if (!res.headersSent && !res.destroyed) {
-      writeReply(req, res, reply);
-      emitLog(log, reply.outcome, reply.status, startedAt);
-    }
+    const credentials = extractCredentials(ctx.req);
+    const body = ctx.req.iterator({ destroyOnReturn: false }) as AsyncIterable<Uint8Array>;
+    const reply = mapIngressResult(await ingress.submit({ credentials, body }));
+    sendIfOpen(ctx, reply);
   } catch (error) {
-    if (isClientAbort(req, error)) {
-      if (!res.destroyed) res.destroy();
+    if (isClientAbort(ctx.req, error)) {
+      if (!ctx.res.destroyed) ctx.res.destroy();
       return;
     }
-    if (!res.headersSent && !res.destroyed) {
-      const reply = internalErrorReply();
-      writeReply(req, res, reply);
-      emitLog(log, reply.outcome, reply.status, startedAt);
-    }
+    sendIfOpen(ctx, internalErrorReply());
   }
 }
 

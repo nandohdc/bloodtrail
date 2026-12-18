@@ -52,25 +52,13 @@ function syntheticSource() {
   });
 }
 
-function syntheticAuthSucceededEvidence() {
+function syntheticAuthEvidence(succeeded) {
   return authenticationEvidence({
     method: "password_mfa",
-    assurance_level: "aal2",
-    mfa_state: "satisfied",
-    credential_type: "session",
-    authenticated_at: SYNTHETIC_TIMESTAMP,
-    identity_provider: SYNTHETIC_IDP,
-    delegated: false,
-    impersonated: false,
-  });
-}
-
-function syntheticAuthFailedEvidence() {
-  return authenticationEvidence({
-    method: "password_mfa",
-    assurance_level: "aal1",
-    mfa_state: "not_used",
-    credential_type: "password",
+    assurance_level: succeeded ? "aal2" : "aal1",
+    mfa_state: succeeded ? "satisfied" : "not_used",
+    credential_type: succeeded ? "session" : "password",
+    ...(succeeded ? { authenticated_at: SYNTHETIC_TIMESTAMP } : {}),
     identity_provider: SYNTHETIC_IDP,
     delegated: false,
     impersonated: false,
@@ -112,7 +100,7 @@ async function emitSelectedEvent(sdk, eventKind, tenant, retentionClass) {
       () =>
         sdk.authenticationFailed({
           actor,
-          authentication: syntheticAuthFailedEvidence(),
+          authentication: syntheticAuthEvidence(false),
           source,
           request: { id: "req-synthetic-failed", method: "POST", route: "/v1/login" },
           event: { outcome_reason: { code: "credential_invalid" } },
@@ -120,7 +108,7 @@ async function emitSelectedEvent(sdk, eventKind, tenant, retentionClass) {
     );
   }
   const human = syntheticHumanContext();
-  const auth = syntheticAuthSucceededEvidence();
+  const auth = syntheticAuthEvidence(true);
   if (eventKind === "session.created") {
     return sdk.runWithContext(
       { actor: human.actor, tenant, data },
