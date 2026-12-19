@@ -1,0 +1,47 @@
+{
+  "$schema": "../../../governance/schemas/change-authorization.schema.json",
+  "schema": "bloodtrail.change-authorization.v1",
+  "id": "fold-sequential-authorization",
+  "change_id": "correct-sequential-authorization-lifecycle",
+  "operation": "FOLD",
+  "status": "CURRENT",
+  "authorization_scope": "Fold only the change-governance delta of correct-sequential-authorization-lifecycle into openspec/specs/change-governance/spec.md, update the R3-T038 pin for that folded blob, and record the fold in this change's tasks. Do not archive this change, and do not fold, activate or archive any other change.",
+  "principal_id": "nandohdc",
+  "authority_role": "PROJECT_OWNER",
+  "grant": "fold-correct-sequential-authorization-lifecycle",
+  "withheld": [
+    "IMPLEMENT",
+    "MERGE",
+    "RESOLVE_DEBT",
+    "ACTIVATE",
+    "RELEASE",
+    "ARCHIVE",
+    "fold-normative-precedence-capability-deltas",
+    "activate-normative-precedence-policy",
+    "release-normative-precedence-policy",
+    "archive-define-normative-precedence-lifecycle"
+  ],
+  "authorized_base_commit": "845f421d59c641bc99739a094d32a08cf2895e40",
+  "authorized_base_tree": "efd5996e6c057cd8daede5d0555fdcffc205ed4b",
+  "authorized_proposal_commit": "845f421d59c641bc99739a094d32a08cf2895e40",
+  "authorized_proposal_tree": "efd5996e6c057cd8daede5d0555fdcffc205ed4b",
+  "authorized_change_subtree": "bdc33f7120d7e10f695b7b78fe04756a7b8e63a8",
+  "scope_paths": [
+    "openspec/changes/correct-sequential-authorization-lifecycle/tasks.md",
+    "openspec/specs/change-governance/spec.md",
+    "openspec/tests/design-pattern-governance/mutation-assurance.test.mjs"
+  ],
+  "authorized_capabilities": [
+    "change-governance"
+  ],
+  "authorized_delta_objects": {
+    "change-governance": "7902fc1305e6b009829937b2ad323b936496bc48"
+  },
+  "owner_decision": {
+    "quote": "Remove the requirement",
+    "kind": "selected",
+    "question": "How the signed FOLD for workstream F happens",
+    "session": "fbc06a8f-dff5-40e6-b365-2567f93ccc26",
+    "link": "https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7280092899"
+  }
+}
