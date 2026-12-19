@@ -136,11 +136,13 @@ mixed commit. Duplicate helpers SHALL NOT define path specificity independently.
 
 ### Requirement: Mutation assurance fails before kill-rate interpretation when coverage is incomplete
 
-Governance mutation assurance SHALL use a closed manifest of exactly 33 planned mutants: the 22
-Revision 3 mutants and 11 CB-018 mutants. Static anchor preflight SHALL run before mutation
-execution and SHALL resolve exactly one live target for every enabled mutant. The assurance gate
-SHALL require `EXPECTED_MUTANTS=33`, `APPLIED_MUTANTS=33`, `KILLED_MUTANTS=33`, `NOT_APPLIED=0`,
-`SURVIVED=0`, clean null controls, and byte-identical restoration.
+Governance mutation assurance SHALL use a closed manifest of every declared planned mutant (`N`
+mutants; `68` after the Revision 3, CB-018, sequential-authorization, and owner-decision changes,
+with every enabled mutant paired one-to-one with a declared killing control). Static anchor
+preflight SHALL run before mutation execution and SHALL resolve exactly one live target for every
+enabled mutant. The assurance gate SHALL require `EXPECTED_MUTANTS=N`, `APPLIED_MUTANTS=N`,
+`KILLED_MUTANTS=N`, `NOT_APPLIED=0`, `SURVIVED=0`, clean null controls, and byte-identical
+restoration.
 
 Each mutant SHALL execute in isolation, change its intended object, and be killed by its declared
 control. Any missing or ambiguous anchor, not-applied mutant, survivor, contaminated null control, or
@@ -151,9 +153,9 @@ non-identical restoration SHALL fail assurance before a mutation percentage is r
 - **THEN** anchor preflight fails and governance reports no passing kill rate
 
 #### Scenario: All mutants apply and are killed
-- **WHEN** all 33 anchors resolve uniquely, all mutants apply in isolation, every declared control
-  kills its mutant, null controls remain clean, and restoration is byte-identical
-- **THEN** mutation assurance passes with expected, applied, and killed counts all equal to 33
+- **WHEN** all `N` declared anchors resolve uniquely, all mutants apply in isolation, every declared
+  control kills its mutant, null controls remain clean, and restoration is byte-identical
+- **THEN** mutation assurance passes with expected, applied, and killed counts all equal to `N`
 
 ### Requirement: Blocking semantic debt retires only through an authorized, substantiated, pinned transition
 
@@ -179,7 +181,8 @@ an activation or release effect, or activate any policy.
 
 #### Scenario: Retirement lacks dedicated debt-resolution authority
 - **WHEN** a retirement names a merge, fold, activation, or release authorization, or no current
-  signed debt-resolution authorization exists
+  debt-resolution authorization carrying a valid quoted and linked `owner_decision` (or pinned
+  legacy-baseline identity) exists
 - **THEN** repository enforcement rejects the retirement and the debt remains blocking
 
 #### Scenario: Retirement is not substantiated by the resolving objects
@@ -193,6 +196,7 @@ an activation or release effect, or activate any policy.
 
 #### Scenario: Authorized and substantiated retirement
 - **WHEN** lineage is continuous, the exact objects are bound, the conflict is absent on re-evaluation,
-  and one current signed debt-resolution authorization exists
+  and one current debt-resolution authorization carrying a valid quoted and linked `owner_decision`
+  (or pinned legacy-baseline identity) exists
 - **THEN** the debt is absent from the new current pin set and preserved in history, and activation
   and release still require their own separate authority and evidence
