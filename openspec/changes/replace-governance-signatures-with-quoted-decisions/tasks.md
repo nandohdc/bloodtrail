@@ -182,14 +182,21 @@ Red run before any implementation change (`node --test openspec/tests/design-pat
     `node --test .github/scripts/*.test.mjs`, `node .github/scripts/check-package-discovery.mjs`,
     `node .github/scripts/check-contract-version-currency.mjs`, `node .github/scripts/run-active-harness-tests.mjs`,
     `node packages/security-audit-sdk-core/scripts/check-git-state.mjs`, `make`, and `make governance-gates`.
-- [ ] 5.2b *(Deferred from `5.2`, tracked in [#1020](https://github.com/nandohdc/bloodtrail/issues/1020), must complete before G6 archives `define-normative-precedence-lifecycle`)*
+- [x] 5.2b *(Deferred from `5.2`, tracked in [#1020](https://github.com/nandohdc/bloodtrail/issues/1020), must complete before G6 archives `define-normative-precedence-lifecycle`)*
   Under a new authorization record, amend the unfolded signature language in
   `openspec/changes/define-normative-precedence-lifecycle/specs/change-governance/spec.md`
   (`8e59a7f260f1b35fc3fd49074a5587af17a163fa`, lines 85/92/98/107/169) and
   `openspec/changes/define-normative-precedence-lifecycle/specs/software-design-pattern-governance/spec.md`
   (`7ce68684a6fc765779c45c3327fd20a32f78f584`, lines 182/196) so G6's archive cannot re-introduce signature
   requirements into the canonical specs.
-- [ ] 5.3 The owner merges the fold PR as a merge commit. Record the merge commit here.
+
+  - Authorized by dedicated unsigned successor `IMPLEMENT` record `openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-amend-np-deltas-apply.json` (superseding `cb-018-r3-apply.json` via F's sequential authorization chain), quoting verbatim the owner-authored comment (`2026-12-19T02:39:29Z`, https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7859414400, **selected** wording suggested in Antigravity session `dec96820-6f16-4cf0-8540-2bb787a3a4e3`): `"1A: Under a new unsigned IMPLEMENT authorization record, remove the signature wording from both define-normative-precedence-lifecycle deltas and correct the outdated count of 33 mutants (#1020)."`
+  - Amended `specs/change-governance/spec.md` (blob `ab487c07b6f523c1c517b03b2d5d4f935c6ac5e7`) and `specs/software-design-pattern-governance/spec.md` (blob `bfed8048040ea0e34e7764175704fc6d650afe3b`), preserving every requirement and scenario heading, removing all signature obligations, and correcting the outdated `33`-mutant count (`68` live mutants, manifest-driven `N`).
+  - Red-proof: before adding `g6-amend-np-deltas-apply.json`, `R3-T038` failed (`exit 1`, deltas demoted to `PROPOSED_CANDIDATE_DELTA`); after adding it, `discoverAuthorizations` selects `g6-amend-np-deltas-apply` with `0` diagnostics and `R3-T038` passes.
+- [x] 5.3 The owner merges the fold PR as a merge commit. Record the merge commit here.
+  Merged PR [#1019](https://github.com/nandohdc/bloodtrail/pull/1019) at `2026-12-18T01:12:49Z` (rebased head
+  `287853b707ba24a743a308c7049768e9c18aca14`, merge commit `4849b4784a23565454e45a28b6a39036f51d8bc2` on
+  `origin/main`).
 
 ## 6. Archive
 
