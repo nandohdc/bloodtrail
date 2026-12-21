@@ -82,21 +82,23 @@ invalidates the decision; subjective materiality labels SHALL NOT be used.
 ### Requirement: Activation authority is separate from dedicated activation evidence
 
 Bloodtrail contract activation SHALL use a dedicated post-merge activation record. The activating
-authority SHALL be an exact signed project-owner governance decision bound to the frozen candidate
-and explicitly granting activation for the named contract version and scope. The activation record
+authority SHALL be an exact project-owner governance decision carrying a valid quoted and linked
+`owner_decision` (or matching the pinned legacy baseline) bound to the frozen candidate and
+explicitly granting activation for the named contract version and scope. The activation record
 SHALL evidence that decision; it SHALL NOT authorize itself.
 
 The activation-record commit SHALL be the dedicated direct child of the identity-preserving merge
 commit, change only the closed activation-evidence allowlist, and bind the protected reference,
 merge commit and tree, reviewed technical commit and tree, complete governed path-to-object set,
-contract version, scope, signed decision, required-check enforcement, effective event, granted
+contract version, scope, owner-decision record, required-check enforcement, effective event, granted
 authorizations, and withheld authorizations. A branch name, tag, version literal, merge, archive,
 implementation, passing test, or activation record without the prior grant SHALL NOT activate the
 contract.
 
 #### Scenario: Activation record has no prior activating authority
-- **WHEN** a structurally valid activation record names a candidate but no exact signed project-owner
-  decision grants activation for that candidate, version, and scope
+- **WHEN** a structurally valid activation record names a candidate but no exact project-owner
+  decision carrying a valid quoted and linked `owner_decision` (or pinned legacy-baseline identity)
+  grants activation for that candidate, version, and scope
 - **THEN** activation verification rejects self-authorization
 
 #### Scenario: Activation record floats on branch and version
@@ -104,8 +106,9 @@ contract.
 - **THEN** activation verification rejects the record because exact reviewed content is unbound
 
 #### Scenario: Dedicated post-merge activation is valid
-- **WHEN** the signed decision grants activation for exact frozen content, the identity-preserving
-  merge carries that content, and the direct-child activation record binds all required identities
+- **WHEN** the owner-decision record grants activation for exact frozen content, the
+  identity-preserving merge carries that content, and the direct-child activation record binds all
+  required identities
 - **THEN** the named scope and version become activated at that activation commit
 
 ### Requirement: Unresolved authority and lifecycle contradictions fail at explicit stages
@@ -166,7 +169,8 @@ Zero applicable valid current records SHALL mean unauthorized. Multiple consiste
 evaluated only through an explicit coherent-chain rule. Conflicting current records SHALL fail
 closed. Revoked, superseded, withdrawn, archive-only, and archived-change records SHALL NOT authorize
 current work. Authority verification SHALL use a protected-baseline authority registry; a candidate
-SHALL NOT enroll or modify the principal or signing key used to authorize itself.
+SHALL NOT enroll or modify the principal, authority registry, or protected legacy baseline used to
+authorize itself.
 
 Merge, fold, activation, release, and archive authority SHALL remain independent. No grant for one
 operation SHALL imply another.
