@@ -230,6 +230,16 @@ function authorizationIndexPath(changeDir, policy) {
   return resolve(changeDir, policy.repository_evidence.authorization_index_file);
 }
 
+function expectedIndexChangeId(changeDir, repoRoot, policy) {
+  const name = basename(changeDir);
+  const archivePrefix = `${policy.repository_evidence.archive_root}/`;
+  if (relative(repoRoot, changeDir).startsWith(archivePrefix)) {
+    const match = /^\d{4}-\d{2}-\d{2}-(.+)$/.exec(name);
+    if (match) return match[1];
+  }
+  return name;
+}
+
 export function loadAuthorizationIndex(changeDir, repoRoot, policy) {
   const path = authorizationIndexPath(changeDir, policy);
   if (!existsSync(path)) return { path: relative(repoRoot, path), value: null, diagnostics: [] };
@@ -238,7 +248,7 @@ export function loadAuthorizationIndex(changeDir, repoRoot, policy) {
   if (value.schema !== policy.authorization_discovery.legacy_index_schema) {
     diagnostics.push(diagnostic("authorization-index-schema-invalid", relative(repoRoot, path), String(value.schema)));
   }
-  if (value.change_id !== basename(changeDir)) {
+  if (value.change_id !== expectedIndexChangeId(changeDir, repoRoot, policy)) {
     diagnostics.push(diagnostic("authorization-index-change-mismatch", relative(repoRoot, path), String(value.change_id)));
   }
   const ids = value.records?.map((entry) => entry.id) ?? [];

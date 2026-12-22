@@ -23,7 +23,13 @@ import {
   loadTrustedLegacyBaseline,
   validateOwnerDecisionEntry,
 } from "./authorization-discovery.mjs";
-import { authorizedPathMatches, classifyCommitOperation, evaluateCommitIntervals } from "./sequential-authorization.mjs";
+import {
+  authorizedPathMatches,
+  classifyCommitOperation,
+  constructAuthorizationGraph,
+  evaluateCommitIntervals,
+  resolveEffectiveAuthority
+} from "./sequential-authorization.mjs";
 import { inspectFold } from "./fold-validation.mjs";
 import { selectCurrentPinSet } from "./pin-sets.mjs";
 import {
@@ -314,11 +320,44 @@ function normalizedAuthorization(record, diagnostics = []) {
   };
 }
 
+function archivedRecordActivePath(record, changeRoot, archivedRoot) {
+  if (!archivedRoot || !record.path?.startsWith(`${archivedRoot}/`)) return record.path;
+  return `${changeRoot}${record.path.slice(archivedRoot.length)}`;
+}
+
+function preArchiveAddedCommit(repoRoot, activePath) {
+  const output = gitStdout(repoRoot, ["log", "--diff-filter=A", "--format=%H", "HEAD", "--", activePath]);
+  const lines = splitLines(output);
+  return lines.length === 1 ? lines[0] : null;
+}
+
+function archivedImplementAuthorization(repoRoot, policy, records, archivedRoot) {
+  const implementRecords = (records ?? []).filter((record) => record.operation === "IMPLEMENT");
+  const dagRecords = implementRecords.filter((record) =>
+    record.record_format === "SCHEMA_JSON" || Object.hasOwn(record, "supersession"));
+  if (dagRecords.length > 0) {
+    const changeRoot = `${policy.repository_evidence.active_changes_root}/${policy.change_id}`;
+    const normalized = dagRecords.map((record) => {
+      const activePath = archivedRecordActivePath(record, changeRoot, archivedRoot);
+      return {
+        ...record,
+        path: activePath,
+        introducing_commit: preArchiveAddedCommit(repoRoot, activePath) ?? record.introducing_commit
+      };
+    });
+    const resolved = resolveEffectiveAuthority(constructAuthorizationGraph(normalized), {
+      isAncestor: (ancestor, descendant) => isAncestorCommit(repoRoot, ancestor, descendant)
+    });
+    if (resolved.diagnostics.length === 0 && resolved.effective) return resolved.effective;
+  }
+  return implementRecords.find((record) => record.status === "CURRENT") ?? null;
+}
+
 function scopeAuthorization(repoRoot, policy, { evidenceRoot, active, baseCommit }) {
   if (!evidenceRoot) return { discovered: { current: null, diagnostics: [] }, authorization: normalizedAuthorization(null, []) };
   const discovered = discoverAuthorizations(resolve(repoRoot, evidenceRoot), repoRoot, policy, { operation: "IMPLEMENT", baseCommit });
   if (active) return { discovered, authorization: normalizedAuthorization(discovered.current, discovered.diagnostics) };
-  const historical = (discovered.records ?? []).find((record) => record.operation === "IMPLEMENT" && record.status === "CURRENT");
+  const historical = archivedImplementAuthorization(repoRoot, policy, discovered.records, evidenceRoot);
   return { discovered, authorization: normalizedAuthorization(discovered.current ?? historical, []) };
 }
 
@@ -670,8 +709,16 @@ function isFreshnessGoverned(changed, { scope, recordOnly, expectedObjects }) {
   return inGovernedScope(changed, scope) || Object.hasOwn(expectedObjects, changed);
 }
 
+function expectedReviewedObject(repoRoot, changed, { scope, expectedObjects, technicalCommit }) {
+  if (Object.hasOwn(expectedObjects, changed)) return expectedObjects[changed];
+  if (isRelocatedByArchive(changed, scope) && technicalCommit) {
+    return gitObjectAt(repoRoot, technicalCommit, changed);
+  }
+  return undefined;
+}
+
 function reviewFreshnessDiagnostics(context) {
-  const { repoRoot, rangeChanges, scope, expectedObjects } = context;
+  const { repoRoot, rangeChanges, scope } = context;
   const diagnostics = [];
   // Freshness is judged over the change's own inspected range: every path that
   // range changes inside the governed scope or reviewed set must still carry its
@@ -679,7 +726,8 @@ function reviewFreshnessDiagnostics(context) {
   // protected-history commits are outside that range and cannot stale the review.
   for (const changed of rangeChanges ?? []) {
     if (!isFreshnessGoverned(changed, context)) continue;
-    if (gitObjectAt(repoRoot, "HEAD", relocatedPath(changed, scope)) !== expectedObjects[changed]) {
+    const expected = expectedReviewedObject(repoRoot, changed, context);
+    if (gitObjectAt(repoRoot, "HEAD", relocatedPath(changed, scope)) !== expected) {
       diagnostics.push(diagnostic("review-binding-post-review-change", changed, "the range changes a governed path away from its reviewed object"));
     }
   }
@@ -743,7 +791,7 @@ function inspectReviewEvidence({ repoRoot, policy, stage, scope, rangeChanges, l
   const binding = readJson(resolve(repoRoot, path));
   const expected = buildReviewExpectation({ repoRoot, policy, binding, scope, diagnostics, path });
   diagnostics.push(...validateReviewBinding(binding, expected.validation));
-  diagnostics.push(...reviewFreshnessDiagnostics({ repoRoot, rangeChanges, scope, recordOnly: expected.recordOnly, expectedObjects: expected.expectedObjects }));
+  diagnostics.push(...reviewFreshnessDiagnostics({ repoRoot, rangeChanges, scope, recordOnly: expected.recordOnly, expectedObjects: expected.expectedObjects, technicalCommit: expected.technicalCommit }));
   diagnostics.push(...reviewAuthorityDiagnostics({ repoRoot, policy, stage, path, binding, technicalCommit: expected.technicalCommit, baseCommit }));
   return { path, binding, object: gitObject(repoRoot, path), expectedObjects: expected.expectedObjects };
 }
