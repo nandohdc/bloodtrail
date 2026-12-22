@@ -1,0 +1,63 @@
+{
+  "$schema": "../../../governance/schemas/change-authorization.schema.json",
+  "schema": "bloodtrail.change-authorization.v1",
+  "id": "g6-amend-np-deltas-apply",
+  "change_id": "define-normative-precedence-lifecycle",
+  "operation": "IMPLEMENT",
+  "status": "CURRENT",
+  "authorization_scope": "Amend define-normative-precedence-lifecycle's unfolded change-governance and software-design-pattern-governance delta specs per owner decision 1A (#1020) to remove signature requirements and correct the outdated 33-mutant count, and tick tasks 5.2b and 5.3 in replace-governance-signatures-with-quoted-decisions/tasks.md; keep fold, activation, release, and archive withheld.",
+  "principal_id": "nandohdc",
+  "authority_role": "PROJECT_OWNER",
+  "grant": "IMPLEMENT",
+  "withheld": [
+    "RESOLVE_DEBT",
+    "MERGE",
+    "FOLD",
+    "ACTIVATE",
+    "RELEASE",
+    "ARCHIVE",
+    "resolve-contract-version-semantic-drift",
+    "merge-define-normative-precedence-lifecycle",
+    "fold-normative-precedence-capability-deltas",
+    "activate-normative-precedence-policy",
+    "release-normative-precedence-policy",
+    "archive-define-normative-precedence-lifecycle",
+    "BEGIN_CB_002",
+    "IMPLEMENT_CB_019"
+  ],
+  "authorized_base_commit": "bba098d3f0500ab5088576264aa34dc2128d1a7e",
+  "authorized_base_tree": "6a32042889614b2afd2f08ff4bf6f8a0092d8388",
+  "authorized_proposal_commit": "bba098d3f0500ab5088576264aa34dc2128d1a7e",
+  "authorized_proposal_tree": "6a32042889614b2afd2f08ff4bf6f8a0092d8388",
+  "authorized_change_subtree": "5903a91894d729d58f6b5ddec1648070bfbde80d",
+  "boundary_parent": "bba098d3f0500ab5088576264aa34dc2128d1a7e",
+  "supersession": {
+    "predecessor_id": "cb-018-r3-apply",
+    "predecessor_path": "openspec/changes/define-normative-precedence-lifecycle/authorizations/cb-018-r3-apply.json",
+    "predecessor_blob_sha256": "32285d6b708c27530393071cb6c4c4443a1e962c18b5006d8cf09cfdd6ad0afa",
+    "predecessor_commit": "63d635cdd07a7c58f7d6bbdbaae661c4f421273d",
+    "change_id": "define-normative-precedence-lifecycle",
+    "operation": "IMPLEMENT"
+  },
+  "scope_paths": [
+    "openspec/changes/define-normative-precedence-lifecycle/",
+    "openspec/changes/replace-governance-signatures-with-quoted-decisions/tasks.md"
+  ],
+  "authorized_capabilities": [
+    "change-governance",
+    "security-audit-event-contract",
+    "software-design-pattern-governance"
+  ],
+  "authorized_delta_objects": {
+    "change-governance": "ab487c07b6f523c1c517b03b2d5d4f935c6ac5e7",
+    "security-audit-event-contract": "28302b2b00f42e026a01a795fd5c7a110723d12a",
+    "software-design-pattern-governance": "4a29c7b61ef7838bfa9e84672ff8683fc4f00eeb"
+  },
+  "owner_decision": {
+    "quote": "1A: Under a new unsigned IMPLEMENT authorization record, remove the signature wording from both define-normative-precedence-lifecycle deltas and correct the outdated count of 33 mutants (#1020).",
+    "kind": "selected",
+    "question": "G6 question 1 (#1020)",
+    "session": "dec96820-6f16-4cf0-8540-2bb787a3a4e3",
+    "link": "https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7859414400"
+  }
+}
