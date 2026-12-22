@@ -49,7 +49,7 @@ const REVIEWED_PATH_RULES = Object.freeze([
 const GOVERNED_CONTRACT_CANDIDATE = Object.freeze({
   change: "define-normative-precedence-lifecycle",
   rangeBase: "cdecd7f3f2804517d9aa25ee4322b6486fd7a5bb",
-  technicalCommit: "d749dc89bb606cf58e07cbba614b72124651fa42",
+  technicalCommit: "918acfa16d842e975d363d2d6b137cd4f537240d",
 });
 
 const requestedLifecycle = parseLifecycleArguments();

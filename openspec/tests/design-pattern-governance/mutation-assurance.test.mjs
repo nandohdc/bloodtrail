@@ -394,18 +394,16 @@ test("R3-T037 contract-version debt remains activation-blocking after correct fo
   });
 });
 
-// Canonical specs that other governed changes have folded into since `base`, each pinned to the exact folded blob
-// so the assertion stays an equality. derive-assessment-ordering-from-history (#943) folded MODIFIED R10 into
-// software-design-pattern-governance, replace-governance-signatures-with-quoted-decisions (#1004, #972) folded its
-// deltas into change-governance and software-design-pattern-governance, and correct-sequential-authorization-lifecycle
-// (#972) folded its ADDED requirements into change-governance; those are not this change's deltas, which stay
-// unapplied.
+// Canonical specs folded since `base`, each pinned to the exact folded blob so the assertion stays an equality.
+// Includes prior governed folds (#943, #1004, correct-sequential-authorization-lifecycle in #972) and the
+// define-normative-precedence-lifecycle fold itself (G6d, #972 / #1020) across all three affected capabilities.
 const FOLDED_SINCE_BASE = Object.freeze({
-  "change-governance": "213bddbe634e167275a35a52ef19e3bcfd5e98f9",
-  "software-design-pattern-governance": "0b42cf2f98dfa6a300c1b3d8aaad6d934045d9d1",
+  "change-governance": "f0d324863ecba88e9529bec7e8e70cdcc859560b",
+  "security-audit-event-contract": "a94e8276bd41265ac41ccda357b7435d2de7b365",
+  "software-design-pattern-governance": "26ed37d51cd35b73eef1894af6e90974569a28dd",
 });
 
-test("R3-T038 all three CB-001 deltas remain active and only the resolving contract capability changes", () => {
+test("R3-T038 all three CB-001 deltas match their pinned folded canonical capability blobs", () => {
   const inspectBase = designPolicy.owner_decision_rule?.legacy_baseline_commit ?? base;
   const result = inspectRepository(root, policy, { stage: "candidate", baseCommit: inspectBase });
   const change = resolveGovernedChange(root, policy.change_id);
@@ -424,9 +422,7 @@ test("R3-T038 all three CB-001 deltas remain active and only the resolving contr
   }
   for (const entry of deltas) {
     const canonicalPath = `openspec/specs/${entry.capability_id}/spec.md`;
-    const expected = entry.capability_id === "security-audit-event-contract"
-      ? "487a4f066afa74696411ee782b0008673fd6ca14"
-      : FOLDED_SINCE_BASE[entry.capability_id] ?? gitObjectAt(root, base, canonicalPath);
+    const expected = FOLDED_SINCE_BASE[entry.capability_id] ?? gitObjectAt(root, base, canonicalPath);
     assert.equal(gitObject(root, canonicalPath), expected);
   }
 });
