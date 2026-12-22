@@ -1,0 +1,52 @@
+{
+  "$schema": "../../../governance/schemas/change-authorization.schema.json",
+  "schema": "bloodtrail.change-authorization.v1",
+  "id": "g6-activate-np",
+  "change_id": "define-normative-precedence-lifecycle",
+  "operation": "ACTIVATE",
+  "status": "CURRENT",
+  "authorization_scope": "Authorize dedicated post-merge direct-child activation of define-normative-precedence-lifecycle after owner exact-content review of folded commit 8c31f268b18838ec6a979e87282cbe3fc144d838 (tree 5410d822ed22dffbad8f8090f59b296e78897805); keep release and archive withheld.",
+  "principal_id": "nandohdc",
+  "authority_role": "PROJECT_OWNER",
+  "grant": "activate-normative-precedence-policy",
+  "withheld": [
+    "IMPLEMENT",
+    "RESOLVE_DEBT",
+    "MERGE",
+    "FOLD",
+    "RELEASE",
+    "ARCHIVE",
+    "resolve-contract-version-semantic-drift",
+    "merge-define-normative-precedence-lifecycle",
+    "fold-normative-precedence-capability-deltas",
+    "release-normative-precedence-policy",
+    "archive-define-normative-precedence-lifecycle",
+    "BEGIN_CB_002",
+    "IMPLEMENT_CB_019"
+  ],
+  "authorized_base_commit": "2d3f4f2ef891a5bd60c91a3d7a320fe93260c74f",
+  "authorized_base_tree": "e697a54ed369cd57cc62163d350c793d803069c4",
+  "authorized_proposal_commit": "8c31f268b18838ec6a979e87282cbe3fc144d838",
+  "authorized_proposal_tree": "5410d822ed22dffbad8f8090f59b296e78897805",
+  "authorized_change_subtree": "8a19f6c4c720e40230da1d167ec2fac12e24392b",
+  "scope_paths": [
+    "openspec/governance/normative-precedence-activation.json"
+  ],
+  "authorized_capabilities": [
+    "change-governance",
+    "security-audit-event-contract",
+    "software-design-pattern-governance"
+  ],
+  "authorized_delta_objects": {
+    "change-governance": "ab487c07b6f523c1c517b03b2d5d4f935c6ac5e7",
+    "security-audit-event-contract": "28302b2b00f42e026a01a795fd5c7a110723d12a",
+    "software-design-pattern-governance": "4a29c7b61ef7838bfa9e84672ff8683fc4f00eeb"
+  },
+  "owner_decision": {
+    "quote": "I confirm exact-content review of the folded content at T = 8c31f268b18838ec6a979e87282cbe3fc144d838 (tree 5410d822ed22dffbad8f8090f59b296e78897805) for define-normative-precedence-lifecycle. Grant merge-define-normative-precedence-lifecycle and activate-normative-precedence-policy (keep release-normative-precedence-policy withheld); record the unsigned ACTIVATE authorization (g6-activate-np.json) and updated review record (openspec/governance/records/define-normative-precedence-lifecycle.json), land the fold PR, and then open the dedicated direct-child activation PR (openspec/governance/normative-precedence-activation.json). For the remaining G6 PRs (fold, activation, and three archives), use truthful Writer: and Review: lines; guard.sh failing those two PR-body checks is accepted.",
+    "kind": "selected",
+    "question": "G6d exact-content review of folded content T=8c31f268b188",
+    "session": "dec96820-6f16-4cf0-8540-2bb787a3a4e3",
+    "link": "https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7938923969"
+  }
+}
