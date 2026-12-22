@@ -47,3 +47,20 @@ test("planning artifacts remain outside implementation association after classif
   assert.equal(classifyPath(path, policy), "governed_implementation");
   assert.equal(requiresOpenSpecAssociation(path, policy), false);
 });
+
+test("CR-F16 classifies normative-precedence-activation.json as governance_record_only", () => {
+  const path = "openspec/governance/normative-precedence-activation.json";
+  assert.equal(classifyPath(path, policy), "governance_record_only");
+  assert.equal(isGovernanceRecordOnly([path], policy), true);
+  assert.equal(isGovernanceCore([path], policy), false);
+  assert.equal(requiresOpenSpecAssociation(path, policy), false);
+});
+
+test("CR-F16 does not treat a mixed activation-record and governance-core change as record-only", () => {
+  const paths = [
+    "openspec/governance/normative-precedence-activation.json",
+    "openspec/governance/normative-source-precedence.json",
+  ];
+  assert.equal(isGovernanceRecordOnly(paths, policy), false);
+  assert.deepEqual(paths.filter((path) => requiresOpenSpecAssociation(path, policy)), [paths[1]]);
+});
