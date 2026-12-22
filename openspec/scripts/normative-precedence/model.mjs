@@ -21,6 +21,7 @@ import {
   discoverAuthorizations,
   isLegacyFileBlob,
   loadTrustedLegacyBaseline,
+  resolveArchivedImplementAuthorization,
   validateOwnerDecisionEntry,
 } from "./authorization-discovery.mjs";
 import { authorizedPathMatches, classifyCommitOperation, evaluateCommitIntervals } from "./sequential-authorization.mjs";
@@ -318,7 +319,7 @@ function scopeAuthorization(repoRoot, policy, { evidenceRoot, active, baseCommit
   if (!evidenceRoot) return { discovered: { current: null, diagnostics: [] }, authorization: normalizedAuthorization(null, []) };
   const discovered = discoverAuthorizations(resolve(repoRoot, evidenceRoot), repoRoot, policy, { operation: "IMPLEMENT", baseCommit });
   if (active) return { discovered, authorization: normalizedAuthorization(discovered.current, discovered.diagnostics) };
-  const historical = (discovered.records ?? []).find((record) => record.operation === "IMPLEMENT" && record.status === "CURRENT");
+  const historical = resolveArchivedImplementAuthorization(repoRoot, policy, discovered.records, evidenceRoot);
   return { discovered, authorization: normalizedAuthorization(discovered.current ?? historical, []) };
 }
 
@@ -671,7 +672,7 @@ function isFreshnessGoverned(changed, { scope, recordOnly, expectedObjects }) {
 }
 
 function reviewFreshnessDiagnostics(context) {
-  const { repoRoot, rangeChanges, scope, expectedObjects } = context;
+  const { repoRoot, rangeChanges, scope, expectedObjects, technicalCommit } = context;
   const diagnostics = [];
   // Freshness is judged over the change's own inspected range: every path that
   // range changes inside the governed scope or reviewed set must still carry its
@@ -679,7 +680,10 @@ function reviewFreshnessDiagnostics(context) {
   // protected-history commits are outside that range and cannot stale the review.
   for (const changed of rangeChanges ?? []) {
     if (!isFreshnessGoverned(changed, context)) continue;
-    if (gitObjectAt(repoRoot, "HEAD", relocatedPath(changed, scope)) !== expectedObjects[changed]) {
+    const expected = Object.hasOwn(expectedObjects, changed)
+      ? expectedObjects[changed]
+      : (isRelocatedByArchive(changed, scope) && technicalCommit ? gitObjectAt(repoRoot, technicalCommit, changed) : undefined);
+    if (gitObjectAt(repoRoot, "HEAD", relocatedPath(changed, scope)) !== expected) {
       diagnostics.push(diagnostic("review-binding-post-review-change", changed, "the range changes a governed path away from its reviewed object"));
     }
   }
@@ -743,7 +747,7 @@ function inspectReviewEvidence({ repoRoot, policy, stage, scope, rangeChanges, l
   const binding = readJson(resolve(repoRoot, path));
   const expected = buildReviewExpectation({ repoRoot, policy, binding, scope, diagnostics, path });
   diagnostics.push(...validateReviewBinding(binding, expected.validation));
-  diagnostics.push(...reviewFreshnessDiagnostics({ repoRoot, rangeChanges, scope, recordOnly: expected.recordOnly, expectedObjects: expected.expectedObjects }));
+  diagnostics.push(...reviewFreshnessDiagnostics({ repoRoot, rangeChanges, scope, recordOnly: expected.recordOnly, expectedObjects: expected.expectedObjects, technicalCommit: expected.technicalCommit }));
   diagnostics.push(...reviewAuthorityDiagnostics({ repoRoot, policy, stage, path, binding, technicalCommit: expected.technicalCommit, baseCommit }));
   return { path, binding, object: gitObject(repoRoot, path), expectedObjects: expected.expectedObjects };
 }

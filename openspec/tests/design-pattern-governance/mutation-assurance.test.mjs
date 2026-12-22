@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, resolve } from "node:path";
+import { basename, dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
@@ -58,10 +58,46 @@ const GIT_FIXTURE_CONFIG = Object.freeze(["-c", "maintenance.auto=false", "-c", 
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = resolve(here, "../../..");
-const changeDir = resolve(root, "openspec/changes/define-normative-precedence-lifecycle");
 const policy = JSON.parse(readFileSync(resolve(root, "openspec/governance/normative-source-precedence.json"), "utf8"));
 const designPolicy = JSON.parse(readFileSync(resolve(root, "openspec/governance/design-pattern-policy.json"), "utf8"));
 const base = "49ab0c255a41cc99328ff2cd5d442ffbc80b1bb1";
+
+function resolveGovernedChange(repoRoot, changeId) {
+  const activeRel = `openspec/changes/${changeId}`;
+  const activeDir = resolve(repoRoot, activeRel);
+  if (existsSync(activeDir)) return { dir: activeDir, relDir: activeRel, archived: false };
+  const archiveBase = resolve(repoRoot, "openspec/changes/archive");
+  const matches = existsSync(archiveBase)
+    ? readdirSync(archiveBase, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.endsWith(`-${changeId}`) && /^\d{4}-\d{2}-\d{2}-$/.test(entry.name.slice(0, 11)))
+      .map((entry) => entry.name)
+    : [];
+  assert.equal(matches.length, 1, `expected active or single dated archive directory for ${changeId}, found ${matches.length}`);
+  const archivedRel = `openspec/changes/archive/${matches[0]}`;
+  return { dir: resolve(repoRoot, archivedRel), relDir: archivedRel, archived: true };
+}
+
+function withUnactivatedClone(callback) {
+  const repo = mkdtempSync(resolve(tmpdir(), "bloodtrail-unactivated-"));
+  try {
+    run(root, ["git", "clone", "-q", "--shared", root, repo]);
+    const activationPath = resolve(repo, policy.repository_evidence.activation_record_path);
+    if (existsSync(activationPath)) rmSync(activationPath, { force: true });
+    const change = resolveGovernedChange(repo, policy.change_id);
+    const authDir = resolve(change.dir, policy.repository_evidence.authorization_records_directory);
+    if (existsSync(authDir)) {
+      for (const file of readdirSync(authDir)) {
+        if (!file.endsWith(".json")) continue;
+        const full = resolve(authDir, file);
+        const parsed = JSON.parse(readFileSync(full, "utf8"));
+        if (parsed.operation === "ACTIVATE") rmSync(full, { force: true });
+      }
+    }
+    callback(repo);
+  } finally {
+    rmSync(repo, { recursive: true, force: true });
+  }
+}
 
 function codes(diagnostics) {
   return diagnostics.map((entry) => entry.code);
@@ -120,12 +156,18 @@ function withHistoricalContractConflict(callback) {
 }
 
 test("R3-T001 legacy authorization index preserves exact historical identities", () => {
-  const index = loadAuthorizationIndex(changeDir, root, policy);
+  const change = resolveGovernedChange(root, policy.change_id);
+  const index = loadAuthorizationIndex(change.dir, root, policy);
   assert.deepEqual(index.diagnostics, []);
   assert.equal(index.value.records.length, 6);
+  const activePrefix = `openspec/changes/${policy.change_id}`;
   for (const record of index.value.records) {
-    assert.equal(gitObject(root, record.path), record.object);
-    assert.equal(gitStdout(root, ["log", "-1", "--format=%H", "HEAD", "--", record.path]), record.introducing_commit);
+    const diskPath = change.archived && record.path.startsWith(`${activePrefix}/`)
+      ? `${change.relDir}${record.path.slice(activePrefix.length)}`
+      : record.path;
+    assert.equal(gitObject(root, diskPath), record.object);
+    assert.equal(gitStdout(root, ["log", "-1", "--diff-filter=AM", "--format=%H", "HEAD", "--", record.path]), record.introducing_commit);
+    assert.equal(gitObjectAt(root, record.introducing_commit, record.path), record.object);
   }
 });
 
@@ -336,9 +378,12 @@ test("R3-T035 Revision 3 scope excludes contract source generated contract and S
 });
 
 test("R3-T036 activation without grant and dedicated evidence remains blocked", () => {
-  const result = inspectRepository(root, policy, { stage: "activation", baseCommit: base });
-  assert.ok(codes(result.diagnostics).includes("activation-authorization-missing"));
-  assert.ok(codes(result.diagnostics).includes("activation-evidence-pending"));
+  withUnactivatedClone((repo) => {
+    const fixturePolicy = JSON.parse(readFileSync(resolve(repo, "openspec/governance/normative-source-precedence.json"), "utf8"));
+    const result = inspectRepository(repo, fixturePolicy, { stage: "activation", baseCommit: base });
+    assert.ok(codes(result.diagnostics).includes("activation-authorization-missing"));
+    assert.ok(codes(result.diagnostics).includes("activation-evidence-pending"));
+  });
 });
 
 test("R3-T037 contract-version debt remains activation-blocking after correct fold mechanics", () => {
@@ -363,10 +408,21 @@ const FOLDED_SINCE_BASE = Object.freeze({
 test("R3-T038 all three CB-001 deltas remain active and only the resolving contract capability changes", () => {
   const inspectBase = designPolicy.owner_decision_rule?.legacy_baseline_commit ?? base;
   const result = inspectRepository(root, policy, { stage: "candidate", baseCommit: inspectBase });
+  const change = resolveGovernedChange(root, policy.change_id);
   const active = result.discovered.active.filter((entry) => entry.change_id === policy.change_id);
-  assert.equal(active.length, 3);
-  assert.ok(active.every((entry) => entry.class === "ACTIVE_CANDIDATE_DELTA"));
-  for (const entry of active) {
+  let deltas;
+  if (change.archived) {
+    assert.equal(active.length, 0);
+    const archivedName = basename(change.relDir);
+    deltas = result.discovered.archived.filter((entry) => entry.change_id === archivedName);
+    assert.equal(deltas.length, 3);
+    assert.ok(deltas.every((entry) => entry.class === "ARCHIVED_CHANGE_RECORD"));
+  } else {
+    assert.equal(active.length, 3);
+    assert.ok(active.every((entry) => entry.class === "ACTIVE_CANDIDATE_DELTA"));
+    deltas = active;
+  }
+  for (const entry of deltas) {
     const canonicalPath = `openspec/specs/${entry.capability_id}/spec.md`;
     const expected = entry.capability_id === "security-audit-event-contract"
       ? "487a4f066afa74696411ee782b0008673fd6ca14"

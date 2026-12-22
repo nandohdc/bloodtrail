@@ -1,11 +1,32 @@
 import { spawnSync } from "node:child_process";
-import { resolve } from "node:path";
+import { createHash } from "node:crypto";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, resolve } from "node:path";
 
-import { discoverAuthorizations } from "./authorization-discovery.mjs";
 import {
+  discoverAuthorizations,
+  isLegacyAuthorizationRecord,
+  loadTrustedAuthorityRegistry,
+  loadTrustedLegacyBaseline,
+  validateOwnerDecisionEntry,
+} from "./authorization-discovery.mjs";
+import { validatePolicySchema } from "./policy-validation.mjs";
+import {
+  constructAuthorizationGraph,
+  resolveEffectiveAuthority,
+} from "./sequential-authorization.mjs";
+import {
+  byCodePoint,
   diagnostic,
   extractRequirement,
   getJsonPointer,
+  gitObject,
+  gitObjectAt,
+  gitPathsBetween,
+  gitStdout,
+  isAncestorCommit,
+  readJson,
+  walkDirectories,
 } from "./shared.mjs";
 
 const REQUIRED_WITHHELD_OPERATIONS = Object.freeze([
@@ -184,20 +205,185 @@ function assertionResolvedByPinnedObjects(repoRoot, policy, retirement) {
   return resolved !== null && requirementCitesValue(capabilityText, assertion, resolved.value);
 }
 
+function splitGitLines(output) {
+  return output ? output.split("\n").filter(Boolean) : [];
+}
+
+function archivedChangeRoot(repoRoot, policy) {
+  const archiveRoot = policy.repository_evidence.archive_root;
+  const matches = walkDirectories(resolve(repoRoot, archiveRoot))
+    .map((path) => basename(path))
+    .filter((name) => name === `${name.slice(0, 11)}${policy.change_id}` && /^\d{4}-\d{2}-\d{2}-$/.test(name.slice(0, 11)));
+  return matches.length === 1 ? `${archiveRoot}/${matches[0]}` : null;
+}
+
+const ARCHIVED_AUTH_FILE = /^[A-Za-z0-9._-]+\.json$/;
+
+function archivedAuthorizationRelPath(policy, archivedRoot, activePath) {
+  const authDir = policy.repository_evidence.authorization_records_directory;
+  const activePrefix = `${policy.repository_evidence.active_changes_root}/${policy.change_id}/${authDir}/`;
+  if (typeof activePath !== "string" || !activePath.startsWith(activePrefix)) return null;
+  const fileName = activePath.slice(activePrefix.length);
+  if (!ARCHIVED_AUTH_FILE.test(fileName) || fileName.includes("..")) return null;
+  return `${archivedRoot}/${authDir}/${fileName}`;
+}
+
+function preArchiveIntroducingCommit(repoRoot, activePath) {
+  const added = splitGitLines(gitStdout(repoRoot, ["log", "--diff-filter=A", "--format=%H", "HEAD", "--", activePath]));
+  const modified = splitGitLines(gitStdout(repoRoot, ["log", "--diff-filter=MRCT", "--format=%H", "HEAD", "--", activePath]));
+  if (added.length !== 1 || modified.length !== 0) return null;
+  return added[0];
+}
+
+function isDedicatedSinglePathCommit(repoRoot, commit, activePath) {
+  const parents = splitGitLines((gitStdout(repoRoot, ["show", "-s", "--format=%P", commit]) ?? "").replaceAll(" ", "\n"));
+  if (parents.length !== 1) return false;
+  const changed = gitPathsBetween(repoRoot, parents[0], commit);
+  if (!Array.isArray(changed)) return false;
+  return changed.length === 1 && changed[0] === activePath;
+}
+
+function preArchiveHistoryValid(repoRoot, activePath, archivedBlob) {
+  const introCommit = preArchiveIntroducingCommit(repoRoot, activePath);
+  if (!introCommit) return false;
+  if (gitObjectAt(repoRoot, `${introCommit}^`, activePath) !== null) return false;
+  if (gitObjectAt(repoRoot, introCommit, activePath) !== archivedBlob) return false;
+  return isDedicatedSinglePathCommit(repoRoot, introCommit, activePath);
+}
+
+function archivedProposalBindingValid(repoRoot, policy, record) {
+  if (!record.authorized_proposal_commit) return true;
+  const changePath = `${policy.repository_evidence.active_changes_root}/${record.change_id}`;
+  return [
+    gitStdout(repoRoot, ["rev-parse", `${record.authorized_base_commit}^{tree}`]) === record.authorized_base_tree,
+    gitStdout(repoRoot, ["rev-parse", `${record.authorized_proposal_commit}^{tree}`]) === record.authorized_proposal_tree,
+    gitObjectAt(repoRoot, record.authorized_proposal_commit, changePath) === record.authorized_change_subtree,
+    isAncestorCommit(repoRoot, record.authorized_proposal_commit, "HEAD"),
+  ].every(Boolean);
+}
+
+function principalAuthorized(registry, record) {
+  if (registry.diagnostics.length > 0) return false;
+  const principal = registry.value?.principals?.find((entry) => entry.id === record.principal_id);
+  return Boolean(principal?.roles?.includes(record.authority_role));
+}
+
+function archivedAuthorityValid({ repoRoot, policy, record, archivedPath, archivedBlob, baseCommit }) {
+  const registry = loadTrustedAuthorityRegistry(repoRoot, policy, baseCommit);
+  if (!principalAuthorized(registry, record)) return false;
+  const legacyBaseline = loadTrustedLegacyBaseline(repoRoot, baseCommit);
+  if (legacyBaseline.diagnostics.length > 0) return false;
+  if (isLegacyAuthorizationRecord(repoRoot, archivedPath, archivedBlob, legacyBaseline.commit)) return true;
+  return validateOwnerDecisionEntry(record.owner_decision, archivedPath).length === 0;
+}
+
+function readArchivedResolveDebtEntry(repoRoot, directory, activePrefix, name) {
+  const rawBytes = readFileSync(resolve(directory, name));
+  const parsed = JSON.parse(rawBytes.toString("utf8"));
+  if (parsed.operation !== "RESOLVE_DEBT") return null;
+  const activePath = `${activePrefix}${name}`;
+  return {
+    ...parsed,
+    path: activePath,
+    blob_sha256: createHash("sha256").update(rawBytes).digest("hex"),
+    introducing_commit: preArchiveIntroducingCommit(repoRoot, activePath),
+  };
+}
+
+function archivedResolveDebtRecords(repoRoot, policy, archivedRoot) {
+  const authDir = policy.repository_evidence.authorization_records_directory;
+  const activePrefix = `${policy.repository_evidence.active_changes_root}/${policy.change_id}/${authDir}/`;
+  const directory = resolve(repoRoot, archivedRoot, authDir);
+  if (!existsSync(directory)) return [];
+  return readdirSync(directory, { withFileTypes: true })
+    .filter((entry) => entry.isFile() && entry.name.endsWith(".json"))
+    .map((entry) => entry.name)
+    .sort(byCodePoint)
+    .map((name) => readArchivedResolveDebtEntry(repoRoot, directory, activePrefix, name))
+    .filter(Boolean);
+}
+
+function resolveArchivedDebtLeafId(repoRoot, records) {
+  if (records.length === 1) return records[0].id;
+  const resolved = resolveEffectiveAuthority(constructAuthorizationGraph(records), {
+    isAncestor: (ancestor, descendant) => isAncestorCommit(repoRoot, ancestor, descendant),
+  });
+  return resolved.diagnostics.length === 0 ? resolved.effective?.id ?? null : null;
+}
+
+function archivedResolveDebtSetClean({ repoRoot, policy, archivedRoot, targetId }) {
+  let records;
+  try {
+    records = archivedResolveDebtRecords(repoRoot, policy, archivedRoot);
+  } catch {
+    return false;
+  }
+  if (records.length === 0) return false;
+  if (records.some((record) => !policy.authorization_discovery.current_statuses.includes(record.status))) return false;
+  return resolveArchivedDebtLeafId(repoRoot, records) === targetId;
+}
+
+function parseArchivedRecord(repoRoot, policy, archivedPath) {
+  const fullPath = resolve(repoRoot, archivedPath);
+  if (!existsSync(fullPath)) return null;
+  try {
+    const record = readJson(fullPath);
+    const schema = readJson(resolve(repoRoot, policy.authorization_discovery.record_schema));
+    return validatePolicySchema(record, schema, archivedPath, schema).length === 0 ? record : null;
+  } catch {
+    return null;
+  }
+}
+
+function archivedRecordCoreValid({ repoRoot, policy, record }) {
+  if (!record) return false;
+  if (record.change_id !== policy.change_id) return false;
+  if (record.operation !== "RESOLVE_DEBT") return false;
+  if (!policy.authorization_discovery.current_statuses.includes(record.status)) return false;
+  return archivedProposalBindingValid(repoRoot, policy, record);
+}
+
+function locateArchivedDebtTarget({ repoRoot, policy, archivedRoot, retirement }) {
+  if (!archivedRoot) return null;
+  const activePath = retirement.authorization?.path;
+  const archivedPath = archivedAuthorizationRelPath(policy, archivedRoot, activePath);
+  if (!archivedPath) return null;
+  const archivedBlob = gitObject(repoRoot, archivedPath);
+  if (!archivedBlob || archivedBlob !== retirement.authorization?.object) return null;
+  return { activePath, archivedPath, archivedBlob };
+}
+
+function verifyArchivedDebtAuthorization({ repoRoot, policy, archivedRoot, retirement, baseCommit }) {
+  const target = locateArchivedDebtTarget({ repoRoot, policy, archivedRoot, retirement });
+  if (!target) return null;
+  const { activePath, archivedPath, archivedBlob } = target;
+  if (!preArchiveHistoryValid(repoRoot, activePath, archivedBlob)) return null;
+  const record = parseArchivedRecord(repoRoot, policy, archivedPath);
+  const checks = [
+    () => archivedRecordCoreValid({ repoRoot, policy, record }),
+    () => archivedAuthorityValid({ repoRoot, policy, record, archivedPath, archivedBlob, baseCommit }),
+    () => archivedResolveDebtSetClean({ repoRoot, policy, archivedRoot, targetId: record.id }),
+  ];
+  return checks.every((check) => check()) ? { ...record, path: activePath, object: archivedBlob } : null;
+}
+
 export function validateDebtRetirements(repoRoot, policy, { selected, pinSets }, { baseCommit = null } = {}) {
   const retirements = selected?.value.retired_debts ?? [];
   if (retirements.length === 0) return [];
   const changeDir = resolve(repoRoot, policy.repository_evidence.active_changes_root, policy.change_id);
-  const discovered = discoverAuthorizations(changeDir, repoRoot, policy, {
-    operation: "RESOLVE_DEBT",
-    baseCommit,
-  });
+  const activeExists = existsSync(changeDir);
+  const discovered = activeExists
+    ? discoverAuthorizations(changeDir, repoRoot, policy, { operation: "RESOLVE_DEBT", baseCommit })
+    : null;
+  const archivedRoot = activeExists ? null : archivedChangeRoot(repoRoot, policy);
   return retirements.flatMap((retirement) => validateDebtRetirementEvidence({
     retirement,
     selected,
     pinSets,
     policy,
-    authorization: discovered.current,
+    authorization: activeExists
+      ? discovered.current
+      : verifyArchivedDebtAuthorization({ repoRoot, policy, archivedRoot, retirement, baseCommit }),
     assertionResolved: assertionResolvedByPinnedObjects(repoRoot, policy, retirement),
   }));
 }

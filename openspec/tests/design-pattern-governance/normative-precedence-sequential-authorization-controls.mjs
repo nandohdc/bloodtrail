@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -323,6 +323,19 @@ function withSignedSequentialRepo(fn) {
   }
 }
 
+function resolveHistoricalNpChangeRel(rootDir) {
+  const activeRel = "openspec/changes/define-normative-precedence-lifecycle";
+  if (existsSync(resolve(rootDir, activeRel))) return activeRel;
+  const archiveBase = resolve(rootDir, "openspec/changes/archive");
+  const matches = existsSync(archiveBase)
+    ? readdirSync(archiveBase, { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && entry.name.endsWith("-define-normative-precedence-lifecycle") && /^\d{4}-\d{2}-\d{2}-$/.test(entry.name.slice(0, 11)))
+      .map((entry) => `openspec/changes/archive/${entry.name}`)
+    : [];
+  assert.equal(matches.length, 1, `expected active or single dated archive directory for define-normative-precedence-lifecycle, found ${matches.length}`);
+  return matches[0];
+}
+
 test("G2-2.1 change-authorization schema accepts optional closed supersession (SHA-256 blob + SHA-1 commit) and boundary_parent while keeping historical records valid", () => {
   const schema = JSON.parse(readFileSync(authSchemaPath, "utf8"));
   const successor = validBaseAuthorization({ boundary_parent: "3".repeat(40), supersession: validSupersession() });
@@ -342,10 +355,9 @@ test("G2-2.1 change-authorization schema accepts optional closed supersession (S
   const badParent = validBaseAuthorization({ boundary_parent: "not-a-sha1", supersession: validSupersession() });
   assert.ok(validatePolicySchema(badParent, schema, "bad-parent.json", schema).some((d) => d.code === "policy-schema-pattern"));
 
-  for (const relPath of [
-    "openspec/changes/define-normative-precedence-lifecycle/authorizations/cb-018-r3-apply.json",
-    "openspec/changes/define-normative-precedence-lifecycle/authorizations/cb-018-r3-resolve-debt.json"
-  ]) {
+  const npRelDir = resolveHistoricalNpChangeRel(repoRoot);
+  for (const fileName of ["cb-018-r3-apply.json", "cb-018-r3-resolve-debt.json"]) {
+    const relPath = `${npRelDir}/authorizations/${fileName}`;
     const record = JSON.parse(readFileSync(resolve(repoRoot, relPath), "utf8"));
     assert.deepEqual(validatePolicySchema(record, schema, relPath, schema), []);
   }
