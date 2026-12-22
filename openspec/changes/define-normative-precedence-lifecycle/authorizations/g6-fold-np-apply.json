@@ -1,0 +1,72 @@
+{
+  "$schema": "../../../governance/schemas/change-authorization.schema.json",
+  "schema": "bloodtrail.change-authorization.v1",
+  "id": "g6-fold-np-apply",
+  "change_id": "define-normative-precedence-lifecycle",
+  "operation": "IMPLEMENT",
+  "status": "CURRENT",
+  "authorization_scope": "Fold all three define-normative-precedence-lifecycle capability deltas into canonical specs, record the folded current pin set, lifecycle evidence, SDK Core governed-candidate handover, and R3-T038 update for exact-content owner review per owner decision 2A (#972); keep activation, release, and archive withheld until owner exact-content review confirmation.",
+  "principal_id": "nandohdc",
+  "authority_role": "PROJECT_OWNER",
+  "grant": "IMPLEMENT",
+  "withheld": [
+    "RESOLVE_DEBT",
+    "MERGE",
+    "FOLD",
+    "ACTIVATE",
+    "RELEASE",
+    "ARCHIVE",
+    "resolve-contract-version-semantic-drift",
+    "merge-define-normative-precedence-lifecycle",
+    "fold-normative-precedence-capability-deltas",
+    "activate-normative-precedence-policy",
+    "release-normative-precedence-policy",
+    "archive-define-normative-precedence-lifecycle",
+    "BEGIN_CB_002",
+    "IMPLEMENT_CB_019"
+  ],
+  "authorized_base_commit": "2d3f4f2ef891a5bd60c91a3d7a320fe93260c74f",
+  "authorized_base_tree": "e697a54ed369cd57cc62163d350c793d803069c4",
+  "authorized_proposal_commit": "2d3f4f2ef891a5bd60c91a3d7a320fe93260c74f",
+  "authorized_proposal_tree": "e697a54ed369cd57cc62163d350c793d803069c4",
+  "authorized_change_subtree": "4e56fbc4665ae18f292b4a3aecb2fbb570674876",
+  "boundary_parent": "2d3f4f2ef891a5bd60c91a3d7a320fe93260c74f",
+  "supersession": {
+    "predecessor_id": "g6-amend-np-deltas-apply",
+    "predecessor_path": "openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-amend-np-deltas-apply.json",
+    "predecessor_blob_sha256": "8128151d092409b1dff9a970d497feae9e5874188abd3b3ebc19a68e46532086",
+    "predecessor_commit": "c7e80571ed3833988fb3a3c93f933859b9986b1b",
+    "change_id": "define-normative-precedence-lifecycle",
+    "operation": "IMPLEMENT"
+  },
+  "scope_paths": [
+    "openspec/changes/define-normative-precedence-lifecycle/",
+    "openspec/governance/normative-precedence-pins/current-folded-define-normative-precedence-lifecycle.json",
+    "openspec/governance/records/define-normative-precedence-lifecycle.json",
+    "openspec/specs/change-governance/spec.md",
+    "openspec/specs/security-audit-event-contract/spec.md",
+    "openspec/specs/software-design-pattern-governance/spec.md",
+    "openspec/tests/design-pattern-governance/mutation-assurance.test.mjs",
+    "packages/security-audit-sdk-core/contract-provenance.json",
+    "packages/security-audit-sdk-core/scripts/check-changed-paths.mjs",
+    "packages/security-audit-sdk-core/scripts/check-coherence.mjs",
+    "packages/security-audit-sdk-core/verification-lifecycle.json"
+  ],
+  "authorized_capabilities": [
+    "change-governance",
+    "security-audit-event-contract",
+    "software-design-pattern-governance"
+  ],
+  "authorized_delta_objects": {
+    "change-governance": "ab487c07b6f523c1c517b03b2d5d4f935c6ac5e7",
+    "security-audit-event-contract": "28302b2b00f42e026a01a795fd5c7a110723d12a",
+    "software-design-pattern-governance": "4a29c7b61ef7838bfa9e84672ff8683fc4f00eeb"
+  },
+  "owner_decision": {
+    "quote": "2A: Fold, owner exact-content review of the folded content before activation, activation record, then archive. Nothing is activated until I confirm that review is done.",
+    "kind": "selected",
+    "question": "G6 question 2 (#972)",
+    "session": "dec96820-6f16-4cf0-8540-2bb787a3a4e3",
+    "link": "https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7859414400"
+  }
+}
