@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "contract": {
     "version": "2.1.0",
-    "normativeTechnicalTarget": "d749dc89bb606cf58e07cbba614b72124651fa42",
+    "normativeTechnicalTarget": "918acfa16d842e975d363d2d6b137cd4f537240d",
     "protectedPrefixes": [
       "contracts/security-audit/",
       "openspec/specs/security-audit-event-contract/",
@@ -14,7 +14,7 @@
     "governedCandidate": {
       "change": "define-normative-precedence-lifecycle",
       "rangeBase": "cdecd7f3f2804517d9aa25ee4322b6486fd7a5bb",
-      "technicalCommit": "d749dc89bb606cf58e07cbba614b72124651fa42",
+      "technicalCommit": "918acfa16d842e975d363d2d6b137cd4f537240d",
       "protectedPaths": [
         "contracts/security-audit/adr/adr-009.md",
         "contracts/security-audit/docs/authority-matrix.md",
@@ -92,6 +92,7 @@
         "contracts/security-audit/fixtures/mappings/cloudevents-1.0.2.json",
         "contracts/security-audit/fixtures/mappings/negative-mapping-conflicts.json",
         "contracts/security-audit/fixtures/mappings/opentelemetry-1.59.0-semconv-1.43.0.json",
+        "contracts/security-audit/package-lock.json",
         "contracts/security-audit/policies/field-policy.json",
         "contracts/security-audit/registries/registries.json",
         "contracts/security-audit/schema/security-audit-event.schema.json",

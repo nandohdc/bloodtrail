@@ -2,7 +2,7 @@
   "schema": "bloodtrail.normative-precedence.lifecycle-evidence",
   "change_id": "define-normative-precedence-lifecycle",
   "change_record": {
-    "current_state": "IMPLEMENTED",
+    "current_state": "FOLDED",
     "transitions": [
       {
         "from": "PROPOSED",
@@ -91,6 +91,28 @@
           "openspec/scripts/normative-precedence/debt-retirement.mjs",
           "openspec/scripts/normative-precedence/pin-sets.mjs",
           "openspec/specs/security-audit-event-contract/spec.md"
+        ]
+      },
+      {
+        "from": "IMPLEMENTED",
+        "to": "VERIFIED",
+        "evidence_paths": [
+          "openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-amend-np-deltas-apply.json",
+          "openspec/tests/design-pattern-governance/mutation-assurance.test.mjs",
+          "openspec/tests/design-pattern-governance/normative-precedence-debt-retirement-controls.mjs",
+          "openspec/tests/design-pattern-governance/normative-precedence-sequential-authorization-controls.mjs"
+        ]
+      },
+      {
+        "from": "VERIFIED",
+        "to": "FOLDED",
+        "evidence_paths": [
+          "openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-fold-np-apply.json",
+          "openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-fold-np-fold.json",
+          "openspec/governance/normative-precedence-pins/current-folded-define-normative-precedence-lifecycle.json",
+          "openspec/specs/change-governance/spec.md",
+          "openspec/specs/security-audit-event-contract/spec.md",
+          "openspec/specs/software-design-pattern-governance/spec.md"
         ]
       }
     ]
