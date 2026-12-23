@@ -1,0 +1,72 @@
+{
+  "schema": "bloodtrail.normative-precedence.activation-record",
+  "change_id": "define-normative-precedence-lifecycle",
+  "scope": [
+    "define-normative-precedence-lifecycle"
+  ],
+  "contract_version": "2.1.0",
+  "effective_event": "activation-record-commit",
+  "protected_reference": "refs/heads/main",
+  "parent_commit": "e0928eebb441a6db02dfec49edafadea3b9a0be4",
+  "activated_commit": "e0928eebb441a6db02dfec49edafadea3b9a0be4",
+  "activated_tree": "a0cb4c54987e81611efc9620bd91c76cf6a6fae8",
+  "reviewed_technical_commit": "857a6881752f0ca3926a7e0de12952d586e803e1",
+  "reviewed_tree": "3c87d256834d084344d213b644b4030716dde3b8",
+  "authorizing_decision_object": "2c5bfb002c7d42d605f7e2506a30ffe1036c4f26",
+  "governed_path_objects": {
+    "openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-activate-np.json": "903cdf57d63dbe17c5fb0482035206b708234f1d",
+    "openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-fold-np-apply.json": "08de12d89a4342896d4091f282a3e2c96ce99c42",
+    "openspec/changes/define-normative-precedence-lifecycle/authorizations/g6-fold-np-fold.json": "2f02b461a89e33938ad4705692bfbb7c25948831",
+    "openspec/changes/define-normative-precedence-lifecycle/lifecycle-evidence.json": "a2a0a6761bf091ae6beccdc1cc2388d1f45e8526",
+    "openspec/governance/normative-precedence-pins/current-folded-define-normative-precedence-lifecycle.json": "4c9261c02bc66a254fb4d5f142507e113938f06a",
+    "openspec/specs/change-governance/spec.md": "f0d324863ecba88e9529bec7e8e70cdcc859560b",
+    "openspec/specs/security-audit-event-contract/spec.md": "a94e8276bd41265ac41ccda357b7435d2de7b365",
+    "openspec/specs/software-design-pattern-governance/spec.md": "26ed37d51cd35b73eef1894af6e90974569a28dd",
+    "openspec/tests/design-pattern-governance/mutation-assurance.test.mjs": "8297f9c639082b5afa4671b9f1464add0996e129",
+    "packages/security-audit-sdk-core/contract-provenance.json": "5e66122d92da2b5533a2faec21a598848eb139de",
+    "packages/security-audit-sdk-core/scripts/check-changed-paths.mjs": "cafc474c0a3d8ab35c0f8e3c401c90f9a4f79aec",
+    "packages/security-audit-sdk-core/scripts/check-coherence.mjs": "43e73c8f8a6c46156ea118b0ca9b136e12ded309",
+    "packages/security-audit-sdk-core/verification-lifecycle.json": "0dc02986df7c99ac59f43b5bd3d6744c720d454c"
+  },
+  "authorization_granted": [
+    "activate-normative-precedence-policy"
+  ],
+  "authorization_withheld": [
+    "archive-define-normative-precedence-lifecycle",
+    "begin-cb-002",
+    "implement-cb-019",
+    "release-normative-precedence-policy"
+  ],
+  "required_check_evidence": {
+    "verified": true,
+    "evidence_method": "github-branch-protection-api",
+    "evidence_command": "gh api repos/nandohdc/bloodtrail/branches/main/protection/required_status_checks",
+    "evidence_digest": "sha256:ebcb5f407c56732218296258c0d6833358e1366713228c95830177d093c95bed",
+    "verified_at": "2026-12-23T16:38:12Z",
+    "strict": true,
+    "verified_contexts": [
+      "ci / lint",
+      "ci / test",
+      "ci / audit",
+      "sdk",
+      "contract",
+      "conventional-commits",
+      "codescene delta",
+      "design-pattern-governance",
+      "coverage"
+    ],
+    "fold_pull_request": 1025,
+    "fold_merge_commit": "7351c447bf76e4869b0101dd43dd8451b8ab9cc2",
+    "fold_ci_run_id": "50986815548",
+    "policy_alignment_pull_request": 1026,
+    "policy_alignment_merge_commit": "e0928eebb441a6db02dfec49edafadea3b9a0be4",
+    "policy_alignment_ci_run_id": "51174377830"
+  },
+  "owner_decision": {
+    "quote": "I confirm exact-content review of the folded content at T = 8c31f268b18838ec6a979e87282cbe3fc144d838 (tree 5410d822ed22dffbad8f8090f59b296e78897805) for define-normative-precedence-lifecycle. Grant merge-define-normative-precedence-lifecycle and activate-normative-precedence-policy (keep release-normative-precedence-policy withheld); record the unsigned ACTIVATE authorization (g6-activate-np.json) and updated review record (openspec/governance/records/define-normative-precedence-lifecycle.json), land the fold PR, and then open the dedicated direct-child activation PR (openspec/governance/normative-precedence-activation.json). For the remaining G6 PRs (fold, activation, and three archives), use truthful Writer: and Review: lines; guard.sh failing those two PR-body checks is accepted.",
+    "kind": "selected",
+    "question": "G6d exact-content review of folded content T=8c31f268b188",
+    "session": "dec96820-6f16-4cf0-8540-2bb787a3a4e3",
+    "link": "https://github.com/nandohdc/bloodtrail/issues/972#issuecomment-7938923969"
+  }
+}
