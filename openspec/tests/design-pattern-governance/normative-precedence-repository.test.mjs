@@ -19,7 +19,7 @@ import {
   validateReviewBinding
 } from "../../scripts/normative-precedence/model.mjs";
 import { recomputePinEvidence } from "../../scripts/normative-precedence/pin-sets.mjs";
-import { isGovernanceCore } from "../../scripts/design-pattern-governance/perimeter.mjs";
+import { isGovernanceCore, isGovernanceRecordOnly } from "../../scripts/design-pattern-governance/perimeter.mjs";
 
 // A fixture repository must never start Git's background maintenance, because a
 // detached repack could still be rewriting its .git while the test uses or
@@ -589,15 +589,16 @@ test("REPO-013 frozen generated artifact mutation requires a new candidate ident
   assert.ok(result.diagnostics.some((entry) => entry.code === "review-binding-post-review-change" && entry.path === GENERATED_FIXTURE));
 }));
 
-test("REPO-014 every normative precedence policy/checker path is governance core", () => {
-  const paths = [
+test("REPO-014 every normative precedence policy/checker path is governance core and activation record is record-only", () => {
+  const corePaths = [
     "openspec/governance/normative-source-precedence.json",
-    "openspec/governance/normative-precedence-activation.json",
     "openspec/scripts/check-normative-precedence.mjs",
     "openspec/scripts/normative-precedence/model.mjs",
     "openspec/governance/schemas/normative-source-precedence.schema.json"
   ];
-  for (const path of paths) assert.equal(isGovernanceCore([path], designPolicy), true, path);
+  for (const path of corePaths) assert.equal(isGovernanceCore([path], designPolicy), true, path);
+  assert.equal(isGovernanceRecordOnly(["openspec/governance/normative-precedence-activation.json"], designPolicy), true);
+  assert.equal(isGovernanceCore(["openspec/governance/normative-precedence-activation.json"], designPolicy), false);
 });
 
 test("REPO-015 merge-stage CLI inspection loads and validates exact repository review evidence", () => withRepository((fixture) => {

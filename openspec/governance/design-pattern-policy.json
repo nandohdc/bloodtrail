@@ -137,7 +137,8 @@
       "class": "governance_record_only",
       "patterns": [
         "packages/security-audit-sdk-core/verification-lifecycle.json",
-        "openspec/governance/records/"
+        "openspec/governance/records/",
+        "openspec/governance/normative-precedence-activation.json"
       ]
     },
     {
@@ -230,7 +231,8 @@
   ],
   "governance_record_only_paths": [
     "packages/security-audit-sdk-core/verification-lifecycle.json",
-    "openspec/governance/records/"
+    "openspec/governance/records/",
+    "openspec/governance/normative-precedence-activation.json"
   ],
   "review_freshness": {
     "record_path": "packages/security-audit-sdk-core/verification-lifecycle.json"
