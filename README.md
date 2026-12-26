@@ -88,6 +88,10 @@ list matches what is on disk **and** that every covering `make` target actually 
 - **Zero runtime dependencies.** ESM only, with a standalone CommonJS validator.
 - Node.js `24` or `26` only (`>=24 <25 || >=26 <27`); verification pins `24.2.0` and `26.5.0`.
   TypeScript `>=5.9.2 <6`; verification uses exactly `5.9.2`.
+- OpenSpec CLI: pinned at `@fission-ai/openspec@1.9.0` for repository verification
+  (`npx -y @fission-ai/openspec@1.9.0`). Strict validation fails on requirement-length warnings
+  (`>500` characters) starting at `1.14.1`, including later `1.x` and all tested `2.x` releases
+  (#999).
 - Runtime-branded authority constructors, `AsyncLocalStorage` context scopes, transaction-aware
   operation state, prohibited-data scanning, and a transport-neutral sink boundary.
 
@@ -159,7 +163,9 @@ context and is not required to merge — see [`RELEASING.md`](RELEASING.md).
 
 Changes go through **OpenSpec**, not straight to code. Start at [`CONTRIBUTING.md`](CONTRIBUTING.md),
 which covers the workflow, the commit conventions, and the two branch-mechanics rules this
-repository has actually been bitten by.
+repository has actually been bitten by. Run strict OpenSpec validation with the pinned `1.9.0` CLI
+(`npx -y @fission-ai/openspec@1.9.0 validate --all --strict`; `--strict` fails from `1.14.1` on,
+including later `1.x` and all tested `2.x` releases, see #999).
 
 - [`CHANGELOG.md`](CHANGELOG.md) — maintained by Release Please from Conventional Commits.
 - [`RELEASING.md`](RELEASING.md) — the release runbook and what a Bloodtrail release is *not*.
