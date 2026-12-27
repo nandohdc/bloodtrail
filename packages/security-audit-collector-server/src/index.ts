@@ -32,5 +32,7 @@ export type {
   CollectorServerAddress,
   CollectorServerDependencies,
   CollectorServerHandle,
-  RequestLogEntry,
 } from "./http-server.js";
+export { PROMETHEUS_CONTENT_TYPE, formatPrometheusMetrics } from "./prometheus-metrics.js";
+export { formatRequestLogLine } from "./request-log.js";
+export type { RequestLogEntry, SerializedRequestLog } from "./request-log.js";

@@ -26,6 +26,8 @@ export type NonEmptyStoredRetentionClasses = readonly [StoredRetentionClass, ...
 export interface CollectorServerConfig {
   readonly host: string;
   readonly port: number;
+  readonly metricsHost: string;
+  readonly metricsPort: number;
   readonly requestTimeoutMs: number;
   readonly database: PostgresStorageConfig;
   readonly owners: StorageOwners;
@@ -85,6 +87,13 @@ const PORT_SPEC: IntegerEnvSpec = {
   fallback: 8080,
 };
 
+const METRICS_PORT_SPEC: IntegerEnvSpec = {
+  key: "COLLECTOR_METRICS_PORT",
+  min: 0,
+  max: 65_535,
+  fallback: 9090,
+};
+
 const REQUEST_TIMEOUT_SPEC: IntegerEnvSpec = {
   key: "COLLECTOR_REQUEST_TIMEOUT_MS",
   min: 100,
@@ -107,13 +116,19 @@ function isTrimmedNonEmpty(value: unknown): value is string {
   return !value.includes("\0");
 }
 
-function parseHost(env: EnvMap): string {
-  const raw = env["COLLECTOR_HOST"];
+function parseHostEnv(env: EnvMap, key: string): string {
+  const raw = env[key];
   if (raw === undefined) return DEFAULT_HOST;
   if (!isTrimmedNonEmpty(raw)) {
-    throw configError("COLLECTOR_HOST must be a non-empty host string");
+    throw configError(`${key} must be a non-empty host string`);
   }
   return raw;
+}
+
+function assertDistinctPorts(port: number, metricsPort: number): void {
+  if (port !== 0 && port === metricsPort) {
+    throw configError("COLLECTOR_METRICS_PORT must differ from COLLECTOR_PORT");
+  }
 }
 
 function isIntegerInRange(value: unknown, spec: IntegerEnvSpec): value is number {
@@ -296,11 +311,16 @@ export function loadConfig(env: EnvMap, files?: ConfigFileSource): LoadConfigRes
     if (!dbResult.ok) {
       return { ok: false, error: configError(dbResult.error.message) };
     }
+    const port = parseIntegerEnv(env, PORT_SPEC);
+    const metricsPort = parseIntegerEnv(env, METRICS_PORT_SPEC);
+    assertDistinctPorts(port, metricsPort);
     return {
       ok: true,
       value: {
-        host: parseHost(env),
-        port: parseIntegerEnv(env, PORT_SPEC),
+        host: parseHostEnv(env, "COLLECTOR_HOST"),
+        port,
+        metricsHost: parseHostEnv(env, "COLLECTOR_METRICS_HOST"),
+        metricsPort,
         requestTimeoutMs: parseIntegerEnv(env, REQUEST_TIMEOUT_SPEC),
         database: dbResult.value,
         owners: parseOwners(env),

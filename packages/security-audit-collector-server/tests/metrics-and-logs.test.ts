@@ -1,0 +1,756 @@
+// Observability tests over real sockets at seam S3 (`loadConfig` and
+// `startCollectorServer`) for task 3.4 (#982, design D9).
+//
+// Proves:
+// - Prometheus text format counters for all 15 `IngressMetrics` keys are served
+//   on a separate metrics port (`metricsAddress`) with zero labels;
+// - the ingress port never serves `/metrics` (404), and the metrics port never
+//   serves `/v1/events` or `/healthz` (404) or non-GET methods (405);
+// - `loadConfig` and `startCollectorServer` validate `COLLECTOR_METRICS_HOST`
+//   and `COLLECTOR_METRICS_PORT`, reject identical non-zero ingress/metrics
+//   ports, keep both ports closed on D10 refusal, and close the ingress port if
+//   binding the metrics port fails;
+// - every request emits one JSON line containing strictly `outcome`, `status`,
+//   and `latency_ms` (including 408 timeouts, 400 client errors, and 500 faults);
+// - sentinel values in the body, API key (and hash), sender, tenant, owners,
+//   error messages, and URL paths appear in no response, log line, or metric.
+
+import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
+import { createServer as createNetServer, connect as netConnect } from "node:net";
+import { describe, test } from "node:test";
+
+import {
+  DIAGNOSTIC_CODES,
+  SqliteStorage,
+  type IngressMetrics,
+  type PutResult,
+  type StorageOwners,
+  type StoragePort,
+} from "@bloodtrail/security-audit-collector";
+
+import {
+  ServerConfigurationError,
+  loadConfig,
+  startCollectorServer,
+  type CollectorServerConfig,
+  type CollectorServerHandle,
+  type RequestLogEntry,
+} from "../dist/index.js";
+import { deliverSyntheticEvent } from "../scripts/deliver-synthetic-event.mjs";
+
+const KEYS_PATH = "/etc/collector/keys.json";
+const SENTINEL_API_KEY = "sentinel-api-key-982-secret";
+const SENTINEL_UNKNOWN_KEY = "sentinel-unknown-key-982-secret";
+const SENTINEL_KEY_HASH = createHash("sha256").update(SENTINEL_API_KEY, "utf8").digest("hex");
+const SENTINEL_SENDER = "sentinel-sender-app-982";
+const SENTINEL_TENANT = "sentinel_tenant_982";
+const SENTINEL_BODY = "sentinel-body-payload-982";
+const SENTINEL_OWNER_DATA = "sentinel-data-owner-982";
+const SENTINEL_OWNER_RETENTION = "sentinel-retention-owner-982";
+const SENTINEL_OWNER_KEY = "sentinel-key-owner-982";
+const SENTINEL_PATH_TOKEN = "sentinel-path-token-982";
+const SENTINEL_FAULT_MESSAGE = "sentinel-internal-fault-982";
+const EVENT_MAX_BYTES = 65_536;
+
+const ALL_SENTINELS: ReadonlyArray<string> = [
+  SENTINEL_API_KEY,
+  SENTINEL_UNKNOWN_KEY,
+  SENTINEL_KEY_HASH,
+  SENTINEL_SENDER,
+  SENTINEL_TENANT,
+  SENTINEL_BODY,
+  SENTINEL_OWNER_DATA,
+  SENTINEL_OWNER_RETENTION,
+  SENTINEL_OWNER_KEY,
+  SENTINEL_PATH_TOKEN,
+  SENTINEL_FAULT_MESSAGE,
+];
+
+const EXPECTED_METRIC_NAMES: Readonly<Record<keyof IngressMetrics, string>> = {
+  accepted: "bloodtrail_collector_accepted_total",
+  persisted: "bloodtrail_collector_persisted_total",
+  deduplicated: "bloodtrail_collector_deduplicated_total",
+  rejectedAuthentication: "bloodtrail_collector_rejected_authentication_total",
+  rejectedDeduplicationCapacity: "bloodtrail_collector_rejected_deduplication_capacity_total",
+  rejectedDuplicateConflict: "bloodtrail_collector_rejected_duplicate_conflict_total",
+  rejectedSize: "bloodtrail_collector_rejected_size_total",
+  rejectedParse: "bloodtrail_collector_rejected_parse_total",
+  rejectedSchema: "bloodtrail_collector_rejected_schema_total",
+  rejectedVersion: "bloodtrail_collector_rejected_version_total",
+  rejectedRetentionDeclined: "bloodtrail_collector_rejected_retention_declined_total",
+  rejectedStorageScope: "bloodtrail_collector_rejected_storage_scope_total",
+  rejectedStorageConflict: "bloodtrail_collector_rejected_storage_conflict_total",
+  rejectedStorageWrite: "bloodtrail_collector_rejected_storage_write_total",
+  rejectedStorageIndeterminate: "bloodtrail_collector_rejected_storage_indeterminate_total",
+};
+
+function validEnv(overrides: Readonly<Record<string, string | undefined>> = {}): Record<string, string | undefined> {
+  return {
+    COLLECTOR_ENV: "local",
+    COLLECTOR_DB_MODE: "local",
+    COLLECTOR_DB_URL: "postgres://collector_writer@127.0.0.1:5432/audit",
+    COLLECTOR_HOST: "127.0.0.1",
+    COLLECTOR_PORT: "0",
+    COLLECTOR_METRICS_HOST: "127.0.0.1",
+    COLLECTOR_METRICS_PORT: "0",
+    COLLECTOR_API_KEYS_FILE: KEYS_PATH,
+    COLLECTOR_DATA_OWNER: SENTINEL_OWNER_DATA,
+    COLLECTOR_RETENTION_AUTHORITY: SENTINEL_OWNER_RETENTION,
+    COLLECTOR_KEY_OWNER: SENTINEL_OWNER_KEY,
+    COLLECTOR_STORED_RETENTION_CLASSES: "operational_short",
+    ...overrides,
+  };
+}
+
+function loadValidConfig(overrides: Readonly<Record<string, string | undefined>> = {}): CollectorServerConfig {
+  const result = loadConfig(validEnv(overrides), {
+    [KEYS_PATH]: JSON.stringify({ [SENTINEL_SENDER]: SENTINEL_KEY_HASH }),
+  });
+  assert.equal(result.ok, true, result.ok ? "" : result.error.message);
+  return result.value;
+}
+
+function makeEvent(overrides: {
+  readonly eventId?: string;
+  readonly schemaVersion?: string;
+  readonly retentionClass?: string;
+  readonly tenant?: Record<string, unknown>;
+  readonly correlationId?: string;
+  readonly dropRequiredField?: boolean;
+} = {}): Record<string, unknown> {
+  const base: Record<string, unknown> = {
+    event: {
+      id: overrides.eventId ?? "00000000-0000-4000-8000-000000000901",
+      name: "bloodtrail.audit.authentication.succeeded",
+      category: "authentication",
+      action: "authenticate",
+      lifecycle_phase: "completed",
+      outcome: "success",
+      timestamp: "2026-12-27T01:00:00.000Z",
+      observed_at: "2026-12-27T01:00:00.000Z",
+      delivery_class: "security_significant",
+    },
+    schema: { name: "security-audit-event", version: overrides.schemaVersion ?? "2.1.0" },
+    producer: { name: SENTINEL_BODY, version: "1.0.0" },
+    environment: { name: "synthetic" },
+    service: { name: `svc-${SENTINEL_BODY}` },
+    tenant: overrides.tenant ?? { scope: "tenant", effective_tenant_id: SENTINEL_TENANT },
+    actor: { type: "service_account" },
+    initiator: { type: "service", id: `init-${SENTINEL_BODY}` },
+    resource: { operation_type: "read" },
+    correlation: { correlation_id: overrides.correlationId ?? `corr-${SENTINEL_BODY}`, operation_id: `op-${SENTINEL_BODY}` },
+    data: {
+      classification: "internal",
+      retention_class: overrides.retentionClass ?? "operational_short",
+      field_policy_version: "2.1.0",
+    },
+  };
+  if (overrides.dropRequiredField) {
+    delete base["service"];
+  }
+  return base;
+}
+
+function stubStorage(putResult: PutResult): StoragePort {
+  return {
+    async put() {
+      return putResult;
+    },
+    async get() {
+      return { kind: "absent" };
+    },
+    async deleteExpired() {
+      return { kind: "deleted", count: 0 };
+    },
+  };
+}
+
+function parsePrometheusCounters(text: string): ReadonlyMap<string, number> {
+  assert.ok(text.endsWith("\n"), "Prometheus text exposition must end with a newline");
+  const lines = text.slice(0, -1).split("\n");
+  const values = new Map<string, number>();
+  const helpNames = new Set<string>();
+  const typeNames = new Set<string>();
+
+  for (const line of lines) {
+    if (line.startsWith("# HELP ")) {
+      helpNames.add(line.slice("# HELP ".length).split(" ")[0] ?? "");
+      continue;
+    }
+    if (line.startsWith("# TYPE ")) {
+      const parts = line.slice("# TYPE ".length).split(" ");
+      assert.equal(parts.length, 2, `unexpected # TYPE line: ${line}`);
+      assert.equal(parts[1], "counter", `expected counter type in: ${line}`);
+      typeNames.add(parts[0]!);
+      continue;
+    }
+    assert.equal(line.includes("{"), false, `metric line must not contain labels: ${line}`);
+    const match = /^([a-z][a-z0-9_]*) ([0-9]+)$/.exec(line);
+    assert.ok(match, `invalid Prometheus sample line: ${line}`);
+    values.set(match[1]!, Number(match[2]!));
+  }
+
+  for (const name of values.keys()) {
+    assert.ok(helpNames.has(name), `missing # HELP for ${name}`);
+    assert.ok(typeNames.has(name), `missing # TYPE for ${name}`);
+  }
+  return values;
+}
+
+function assertPrometheusMatchesMetrics(text: string, expected: Readonly<IngressMetrics>): void {
+  const parsed = parsePrometheusCounters(text);
+  const expectedEntries = Object.entries(EXPECTED_METRIC_NAMES) as Array<[keyof IngressMetrics, string]>;
+  assert.equal(parsed.size, expectedEntries.length, `expected ${expectedEntries.length} Prometheus counters, got ${parsed.size}`);
+  for (const [key, metricName] of expectedEntries) {
+    assert.equal(parsed.get(metricName), expected[key], `counter ${metricName} mismatch`);
+  }
+}
+
+async function allocateUnusedPort(): Promise<number> {
+  return new Promise((resolvePort, rejectPort) => {
+    const probe = createNetServer();
+    probe.once("error", rejectPort);
+    probe.listen(0, "127.0.0.1", () => {
+      const addr = probe.address();
+      if (addr === null || typeof addr === "string") {
+        probe.close(() => rejectPort(new Error("could not read ephemeral port")));
+        return;
+      }
+      const port = addr.port;
+      probe.close((err) => (err ? rejectPort(err) : resolvePort(port)));
+    });
+  });
+}
+
+async function assertPortClosed(port: number): Promise<void> {
+  await new Promise<void>((resolveClosed, rejectClosed) => {
+    const socket = netConnect({ host: "127.0.0.1", port });
+    socket.once("connect", () => {
+      socket.destroy();
+      rejectClosed(new Error(`expected port ${port} to remain closed, but connection succeeded`));
+    });
+    socket.once("error", () => {
+      socket.destroy();
+      resolveClosed();
+    });
+  });
+}
+
+function sendRawSocketRequest(host: string, port: number, payload: string): Promise<number> {
+  return new Promise((resolveStatus, rejectStatus) => {
+    const socket = netConnect({ host, port });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(guardTimer);
+      const match = /^HTTP\/1\.[01] (\d{3})\b/.exec(Buffer.concat(chunks).toString("utf8"));
+      resolveStatus(match ? Number(match[1]) : 0);
+    };
+    const guardTimer = setTimeout(() => {
+      socket.destroy();
+      if (!settled) {
+        settled = true;
+        rejectStatus(new Error("raw socket request did not complete within 4000ms"));
+      }
+    }, 4_000);
+    socket.once("connect", () => socket.write(payload));
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("end", finish);
+    socket.once("close", finish);
+    socket.once("error", () => finish());
+  });
+}
+
+function sendStalledRequest(host: string, port: number): Promise<number> {
+  const payload = [
+    "POST /v1/events HTTP/1.1",
+    `Host: ${host}:${port}`,
+    `Authorization: ApiKey ${SENTINEL_API_KEY}`,
+    "Content-Type: application/json",
+    "Content-Length: 1000",
+    "",
+    "{",
+  ].join("\r\n");
+  return sendRawSocketRequest(host, port, payload);
+}
+
+function assertValidJsonLogLine(line: string): { readonly outcome: string; readonly status: number; readonly latency_ms: number } {
+  assert.ok(line.endsWith("\n"), `log line must end with LF: ${JSON.stringify(line)}`);
+  const trimmed = line.slice(0, -1);
+  assert.equal(trimmed.includes("\n"), false, "log line must be a single line (no embedded LF)");
+  assert.equal(trimmed.includes("\r"), false, "log line must not contain CR");
+  const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+  assert.deepEqual(Object.keys(parsed).sort(), ["latency_ms", "outcome", "status"]);
+  assert.equal(typeof parsed["outcome"], "string");
+  assert.ok((parsed["outcome"] as string).length > 0);
+  assert.equal(Number.isSafeInteger(parsed["status"]), true);
+  assert.equal(typeof parsed["latency_ms"], "number");
+  assert.equal(Number.isFinite(parsed["latency_ms"]), true);
+  assert.ok((parsed["latency_ms"] as number) >= 0);
+  return {
+    outcome: parsed["outcome"] as string,
+    status: parsed["status"] as number,
+    latency_ms: parsed["latency_ms"] as number,
+  };
+}
+
+function metricsUrlOf(server: CollectorServerHandle): string {
+  assert.ok(server.metricsAddress !== undefined, "server.metricsAddress must be defined");
+  return `http://${server.metricsAddress.host}:${server.metricsAddress.port}/metrics`;
+}
+
+async function postJson(url: string, headers: Readonly<Record<string, string>>, body: string): Promise<number> {
+  const res = await fetch(url, { method: "POST", headers, body });
+  await res.text();
+  return res.status;
+}
+
+async function exerciseAllStandardOutcomes(eventsUrl: string, idPrefix: string): Promise<void> {
+  const authHeaders = { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` };
+  const validBody = JSON.stringify(makeEvent({ eventId: `${idPrefix}1` }));
+
+  assert.equal(await postJson(eventsUrl, authHeaders, validBody), 201);
+  assert.equal(await postJson(eventsUrl, authHeaders, validBody), 200);
+  assert.equal(await postJson(eventsUrl, authHeaders, JSON.stringify(makeEvent({ eventId: `${idPrefix}1`, correlationId: "diff" }))), 409);
+  assert.equal(await postJson(eventsUrl, {}, validBody), 401);
+  assert.equal(await postJson(eventsUrl, { authorization: `Bearer ${SENTINEL_API_KEY}` }, validBody), 401);
+  assert.equal(await postJson(eventsUrl, { authorization: `ApiKey ${SENTINEL_UNKNOWN_KEY}` }, validBody), 401);
+  assert.equal(await postJson(eventsUrl, authHeaders, "x".repeat(EVENT_MAX_BYTES + 1)), 413);
+  assert.equal(await postJson(eventsUrl, authHeaders, "{broken"), 400);
+  assert.equal(await postJson(eventsUrl, authHeaders, JSON.stringify(makeEvent({ eventId: `${idPrefix}2`, dropRequiredField: true }))), 422);
+  assert.equal(await postJson(eventsUrl, authHeaders, JSON.stringify(makeEvent({ eventId: `${idPrefix}3`, schemaVersion: "9.9.9" }))), 422);
+  assert.equal(await postJson(eventsUrl, authHeaders, JSON.stringify(makeEvent({ eventId: `${idPrefix}4`, retentionClass: "security_standard" }))), 422);
+  assert.equal(await postJson(eventsUrl, authHeaders, JSON.stringify(makeEvent({ eventId: `${idPrefix}5`, tenant: { scope: "tenant" } }))), 422);
+}
+
+async function exerciseStorageFailureMetrics(): Promise<void> {
+  const cases: ReadonlyArray<readonly [PutResult, string]> = [
+    [{ kind: "failed", reason: "backend" }, "bloodtrail_collector_rejected_storage_write_total"],
+    [{ kind: "indeterminate" }, "bloodtrail_collector_rejected_storage_indeterminate_total"],
+  ];
+  for (const [putResult, counterName] of cases) {
+    const server = await startCollectorServer(loadValidConfig(), { storage: stubStorage(putResult) });
+    try {
+      const status = await postJson(
+        `http://${server.address.host}:${server.address.port}/v1/events`,
+        { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` },
+        JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000919" })),
+      );
+      assert.equal(status, 503);
+      const text = await (await fetch(metricsUrlOf(server))).text();
+      assertPrometheusMatchesMetrics(text, server.metrics());
+      assert.equal(parsePrometheusCounters(text).get(counterName), 1);
+    } finally {
+      await server.close();
+    }
+  }
+}
+
+async function exerciseStorageAndFaultLogging(writeLogLine: (line: string) => void): Promise<void> {
+  const results: ReadonlyArray<PutResult> = [{ kind: "failed", reason: "backend" }, { kind: "indeterminate" }];
+  for (const putResult of results) {
+    const s = await startCollectorServer(loadValidConfig(), { storage: stubStorage(putResult), writeLogLine });
+    try {
+      const status = await postJson(
+        `http://${s.address.host}:${s.address.port}/v1/events`,
+        { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` },
+        JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000946" })),
+      );
+      assert.equal(status, 503);
+    } finally {
+      await s.close();
+    }
+  }
+
+  const faultStorage = new SqliteStorage({ location: ":memory:" });
+  const faultServer = await startCollectorServer(loadValidConfig(), {
+    storage: faultStorage,
+    writeLogLine,
+    now: () => {
+      throw new Error(SENTINEL_FAULT_MESSAGE);
+    },
+  });
+  try {
+    const status = await postJson(
+      `http://${faultServer.address.host}:${faultServer.address.port}/v1/events`,
+      { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` },
+      JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000947" })),
+    );
+    assert.equal(status, 500);
+  } finally {
+    await faultServer.close();
+    faultStorage.close();
+  }
+}
+
+function assertNoSentinelsLeaked(channels: ReadonlyArray<readonly [string, string]>): void {
+  for (const [channel, content] of channels) {
+    const lowered = content.toLowerCase();
+    for (const sentinel of ALL_SENTINELS) {
+      assert.equal(lowered.includes(sentinel.toLowerCase()), false, `sentinel ${sentinel} leaked into ${channel}`);
+    }
+  }
+}
+
+async function exercisePrimarySentinelTraffic(
+  server: CollectorServerHandle,
+  recordFetch: (url: string, init?: RequestInit) => Promise<number>,
+): Promise<string> {
+  const ingressBase = `http://${server.address.host}:${server.address.port}`;
+  const eventsUrl = `${ingressBase}/v1/events`;
+  const authHeaders = { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` };
+
+  const delivered = await deliverSyntheticEvent({
+    endpoint: eventsUrl,
+    apiKey: SENTINEL_API_KEY,
+    tenant: SENTINEL_TENANT,
+  });
+  assert.equal(delivered.result.status, "acknowledged");
+
+  const validBody = JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000951" }));
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: validBody }), 201);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: validBody }), 200);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000951", correlationId: `conflict-${SENTINEL_BODY}` })) }), 409);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: { authorization: `Bearer ${SENTINEL_API_KEY}` }, body: validBody }), 401);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: { authorization: `ApiKey ${SENTINEL_UNKNOWN_KEY}` }, body: validBody }), 401);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: `${SENTINEL_BODY}`.repeat(4_000) }), 413);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: `{${SENTINEL_BODY}` }), 400);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000952", dropRequiredField: true })) }), 422);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000953", retentionClass: "security_standard" })) }), 422);
+  assert.equal(await recordFetch(eventsUrl, { method: "POST", headers: authHeaders, body: JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000954", tenant: { scope: "tenant" } })) }), 422);
+  assert.equal(await recordFetch(`${ingressBase}/healthz`, { headers: { authorization: `ApiKey ${SENTINEL_API_KEY}` } }), 200);
+  assert.equal(await recordFetch(`${ingressBase}/v1/${SENTINEL_PATH_TOKEN}?tenant=${SENTINEL_TENANT}`, { method: "POST", headers: authHeaders, body: SENTINEL_BODY }), 404);
+  assert.equal(await recordFetch(`${ingressBase}/metrics`, { headers: authHeaders }), 404);
+
+  const mUrl = metricsUrlOf(server);
+  const metricsOrigin = mUrl.slice(0, -"/metrics".length);
+  assert.equal(await recordFetch(`${metricsOrigin}/${SENTINEL_PATH_TOKEN}?tenant=${SENTINEL_TENANT}`, { headers: authHeaders }), 404);
+  const scrapeRes = await fetch(mUrl, { headers: { authorization: `ApiKey ${SENTINEL_API_KEY}` } });
+  assert.equal(scrapeRes.status, 200);
+  return scrapeRes.text();
+}
+
+describe("Metrics port and content-free request logs (task 3.4 / #982)", () => {
+  test("M1 metrics port serves all 15 IngressMetrics counters in label-free Prometheus text format", async () => {
+    const defaultLoaded = loadConfig(
+      validEnv({ COLLECTOR_METRICS_HOST: undefined, COLLECTOR_METRICS_PORT: undefined }),
+      { [KEYS_PATH]: JSON.stringify({ [SENTINEL_SENDER]: SENTINEL_KEY_HASH }) },
+    );
+    assert.equal(defaultLoaded.ok, true, defaultLoaded.ok ? "" : defaultLoaded.error.message);
+    assert.equal(defaultLoaded.value.metricsHost, "0.0.0.0");
+    assert.equal(defaultLoaded.value.metricsPort, 9090);
+
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(loadValidConfig(), { storage });
+    try {
+      const mUrl = metricsUrlOf(server);
+      const initialRes = await fetch(mUrl);
+      assert.equal(initialRes.status, 200);
+      assert.equal(initialRes.headers.get("content-type"), "text/plain; version=0.0.4; charset=utf-8");
+      assert.equal(initialRes.headers.get("cache-control"), "no-store");
+      assertPrometheusMatchesMetrics(await initialRes.text(), server.metrics());
+
+      await exerciseAllStandardOutcomes(
+        `http://${server.address.host}:${server.address.port}/v1/events`,
+        "00000000-0000-4000-8000-00000000091",
+      );
+
+      const updatedText = await (await fetch(mUrl)).text();
+      assertPrometheusMatchesMetrics(updatedText, server.metrics());
+      const parsed = parsePrometheusCounters(updatedText);
+      assert.equal(parsed.get("bloodtrail_collector_persisted_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_deduplicated_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_authentication_total"), 3);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_size_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_parse_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_schema_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_version_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_retention_declined_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_storage_scope_total"), 1);
+      assert.equal(parsed.get("bloodtrail_collector_rejected_storage_conflict_total"), 1);
+    } finally {
+      await server.close();
+      storage.close();
+    }
+
+    await exerciseStorageFailureMetrics();
+  });
+
+  test("M2 port isolation: ingress port never serves /metrics and metrics port serves only GET /metrics", async () => {
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(loadValidConfig(), { storage });
+    try {
+      assert.ok(server.metricsAddress !== undefined, "server.metricsAddress must be defined");
+      assert.notEqual(server.metricsAddress.port, server.address.port);
+
+      const ingressBase = `http://${server.address.host}:${server.address.port}`;
+      const metricsBase = `http://${server.metricsAddress.host}:${server.metricsAddress.port}`;
+
+      const metricsOnIngress = await fetch(`${ingressBase}/metrics`);
+      assert.equal(metricsOnIngress.status, 404);
+      assert.deepEqual(await metricsOnIngress.json(), { error: "not_found" });
+
+      const eventsOnMetrics = await fetch(`${metricsBase}/v1/events`, {
+        method: "POST",
+        headers: { authorization: `ApiKey ${SENTINEL_API_KEY}`, "content-type": "application/json" },
+        body: JSON.stringify(makeEvent()),
+      });
+      assert.equal(eventsOnMetrics.status, 404);
+      assert.deepEqual(await eventsOnMetrics.json(), { error: "not_found" });
+
+      const healthzOnMetrics = await fetch(`${metricsBase}/healthz`);
+      assert.equal(healthzOnMetrics.status, 404);
+      assert.deepEqual(await healthzOnMetrics.json(), { error: "not_found" });
+
+      const queryOnMetrics = await fetch(`${metricsBase}/metrics?tenant=${SENTINEL_TENANT}`);
+      assert.equal(queryOnMetrics.status, 404);
+      assert.deepEqual(await queryOnMetrics.json(), { error: "not_found" });
+
+      const postMetrics = await fetch(`${metricsBase}/metrics`, { method: "POST", body: SENTINEL_BODY });
+      assert.equal(postMetrics.status, 405);
+      assert.equal(postMetrics.headers.get("allow"), "GET");
+      assert.deepEqual(await postMetrics.json(), { error: "method_not_allowed" });
+
+      const beforeScrape = server.metrics();
+      const okScrape = await fetch(`${metricsBase}/metrics`);
+      assert.equal(okScrape.status, 200);
+      assert.deepEqual(server.metrics(), beforeScrape);
+    } finally {
+      await server.close();
+      storage.close();
+    }
+  });
+
+  test("M3 metrics config validation, distinct-port enforcement, and startup failure rollback", async () => {
+    const files = { [KEYS_PATH]: JSON.stringify({ [SENTINEL_SENDER]: SENTINEL_KEY_HASH }) };
+
+    for (const badOverrides of [
+      { COLLECTOR_METRICS_HOST: "" },
+      { COLLECTOR_METRICS_HOST: "  127.0.0.1" },
+      { COLLECTOR_METRICS_HOST: "127.0.0.1\0" },
+      { COLLECTOR_METRICS_PORT: "-1" },
+      { COLLECTOR_METRICS_PORT: "65536" },
+      { COLLECTOR_METRICS_PORT: "not-a-port" },
+      { COLLECTOR_PORT: "8080", COLLECTOR_METRICS_PORT: "8080" },
+    ]) {
+      assert.equal(loadConfig(validEnv(badOverrides), files).ok, false);
+    }
+
+    const ingressPort = await allocateUnusedPort();
+    const metricsPort = await allocateUnusedPort();
+    const valid = loadValidConfig({ COLLECTOR_PORT: String(ingressPort), COLLECTOR_METRICS_PORT: String(metricsPort) });
+    const storage = new SqliteStorage({ location: ":memory:" });
+
+    try {
+      await assert.rejects(
+        () => startCollectorServer({ ...valid, port: ingressPort, metricsPort: ingressPort }, { storage }),
+        ServerConfigurationError,
+      );
+      await assertPortClosed(ingressPort);
+
+      await assert.rejects(
+        () => startCollectorServer(valid, { storage: undefined as unknown as StoragePort }),
+        ServerConfigurationError,
+      );
+      await assertPortClosed(ingressPort);
+      await assertPortClosed(metricsPort);
+
+      const badOwners: StorageOwners = { dataOwner: SENTINEL_OWNER_DATA, retentionAuthority: " ", keyOwner: SENTINEL_OWNER_KEY };
+      await assert.rejects(() => startCollectorServer({ ...valid, owners: badOwners }, { storage }), ServerConfigurationError);
+      await assertPortClosed(ingressPort);
+      await assertPortClosed(metricsPort);
+
+      const blocker = createNetServer();
+      await new Promise<void>((resolveListen, rejectListen) => {
+        blocker.once("error", rejectListen);
+        blocker.listen(metricsPort, "127.0.0.1", () => resolveListen());
+      });
+      try {
+        await assert.rejects(() => startCollectorServer(valid, { storage }));
+        await assertPortClosed(ingressPort);
+      } finally {
+        await new Promise<void>((resolveClose) => blocker.close(() => resolveClose()));
+      }
+    } finally {
+      storage.close();
+    }
+  });
+
+  test("M4 every request emits one JSON line with strictly outcome, status, and latency_ms (including 408, 400, and 500)", async () => {
+    const lines: string[] = [];
+    const writeLogLine = (line: string): void => {
+      lines.push(line);
+    };
+
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(loadValidConfig({ COLLECTOR_REQUEST_TIMEOUT_MS: "400" }), {
+      storage,
+      writeLogLine,
+    });
+    try {
+      const ingressBase = `http://${server.address.host}:${server.address.port}`;
+      await exerciseAllStandardOutcomes(`${ingressBase}/v1/events`, "00000000-0000-4000-8000-00000000094");
+      assert.equal((await fetch(`${ingressBase}/healthz`)).status, 200);
+      assert.equal((await fetch(`${ingressBase}/v1/missing`)).status, 404);
+      assert.equal((await fetch(`${ingressBase}/v1/events`, { method: "GET" })).status, 405);
+      assert.equal((await fetch(metricsUrlOf(server))).status, 200);
+      assert.equal(await sendStalledRequest(server.address.host, server.address.port), 408);
+      assert.equal(await sendRawSocketRequest(server.address.host, server.address.port, "NOT-HTTP\r\n\r\n"), 400);
+    } finally {
+      await server.close();
+      storage.close();
+    }
+
+    await exerciseStorageAndFaultLogging(writeLogLine);
+
+    const parsed = lines.map(assertValidJsonLogLine);
+    assert.deepEqual(
+      parsed.map((entry) => [entry.outcome, entry.status]),
+      [
+        ["persisted", 201],
+        ["duplicate", 200],
+        [DIAGNOSTIC_CODES.STORAGE_CONFLICT, 409],
+        [DIAGNOSTIC_CODES.AUTH_MISSING, 401],
+        [DIAGNOSTIC_CODES.AUTH_MALFORMED, 401],
+        [DIAGNOSTIC_CODES.AUTH_REJECTED, 401],
+        [DIAGNOSTIC_CODES.SIZE_EXCEEDED, 413],
+        [DIAGNOSTIC_CODES.PARSE_INVALID, 400],
+        [DIAGNOSTIC_CODES.SCHEMA_INVALID, 422],
+        [DIAGNOSTIC_CODES.VERSION_UNSUPPORTED, 422],
+        [DIAGNOSTIC_CODES.RETENTION_CLASS_DECLINED, 422],
+        [DIAGNOSTIC_CODES.STORAGE_SCOPE_UNRESOLVED, 422],
+        ["healthz", 200],
+        ["not_found", 404],
+        ["method_not_allowed", 405],
+        ["metrics", 200],
+        ["request_timeout", 408],
+        ["bad_request", 400],
+        [DIAGNOSTIC_CODES.STORAGE_WRITE_FAILED, 503],
+        [DIAGNOSTIC_CODES.STORAGE_WRITE_INDETERMINATE, 503],
+        ["internal_error", 500],
+      ],
+    );
+  });
+
+  test("M5 no sentinel value in body, API key, sender, tenant, owners, path, or error appears in any response, log line, or metric", async () => {
+    const logLines: string[] = [];
+    const logEntries: RequestLogEntry[] = [];
+    const responseBodies: string[] = [];
+    const metricScrapes: string[] = [];
+    const log = (entry: RequestLogEntry): void => {
+      logEntries.push(entry);
+    };
+    const writeLogLine = (line: string): void => {
+      logLines.push(line);
+    };
+    const recordFetch = async (url: string, init?: RequestInit): Promise<number> => {
+      const res = await fetch(url, init);
+      responseBodies.push(await res.text());
+      return res.status;
+    };
+
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(loadValidConfig(), { storage, log, writeLogLine });
+    try {
+      metricScrapes.push(await exercisePrimarySentinelTraffic(server, recordFetch));
+    } finally {
+      await server.close();
+      storage.close();
+    }
+
+    const failedServer = await startCollectorServer(loadValidConfig(), {
+      storage: stubStorage({ kind: "failed", reason: "backend" }),
+      log,
+      writeLogLine,
+    });
+    try {
+      assert.equal(
+        await recordFetch(`http://${failedServer.address.host}:${failedServer.address.port}/v1/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` },
+          body: JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000955" })),
+        }),
+        503,
+      );
+      metricScrapes.push(await (await fetch(metricsUrlOf(failedServer))).text());
+    } finally {
+      await failedServer.close();
+    }
+
+    const faultStorage = new SqliteStorage({ location: ":memory:" });
+    const faultServer = await startCollectorServer(loadValidConfig(), {
+      storage: faultStorage,
+      log,
+      writeLogLine,
+      now: () => {
+        throw new Error(`${SENTINEL_FAULT_MESSAGE}:${SENTINEL_API_KEY}:${SENTINEL_TENANT}:${SENTINEL_BODY}`);
+      },
+    });
+    try {
+      assert.equal(
+        await recordFetch(`http://${faultServer.address.host}:${faultServer.address.port}/v1/events`, {
+          method: "POST",
+          headers: { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` },
+          body: JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000956" })),
+        }),
+        500,
+      );
+      metricScrapes.push(await (await fetch(metricsUrlOf(faultServer))).text());
+    } finally {
+      await faultServer.close();
+      faultStorage.close();
+    }
+
+    assert.ok(logLines.length >= 16, `expected at least 16 JSON log lines, got ${logLines.length}`);
+    assert.equal(logLines.length, logEntries.length);
+    for (const line of logLines) {
+      assertValidJsonLogLine(line);
+    }
+    assertNoSentinelsLeaked([
+      ["HTTP responses", responseBodies.join("\n")],
+      ["JSON log lines", logLines.join("")],
+      ["structured log entries", JSON.stringify(logEntries)],
+      ["Prometheus metrics", metricScrapes.join("\n")],
+    ]);
+  });
+
+  test("M6 throwing writeLogLine and log callbacks never break ingress responses or metrics scrapes", async () => {
+    let logCalls = 0;
+    let writeLineCalls = 0;
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(loadValidConfig(), {
+      storage,
+      log: () => {
+        logCalls += 1;
+        throw new Error("structured log fault");
+      },
+      writeLogLine: () => {
+        writeLineCalls += 1;
+        throw new Error("json log sink fault");
+      },
+    });
+    try {
+      const ingressBase = `http://${server.address.host}:${server.address.port}`;
+      assert.equal(
+        await postJson(
+          `${ingressBase}/v1/events`,
+          { "content-type": "application/json", authorization: `ApiKey ${SENTINEL_API_KEY}` },
+          JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000961" })),
+        ),
+        201,
+      );
+      assert.equal((await fetch(`${ingressBase}/healthz`)).status, 200);
+      const metricsRes = await fetch(metricsUrlOf(server));
+      assert.equal(metricsRes.status, 200);
+      assert.equal(parsePrometheusCounters(await metricsRes.text()).get("bloodtrail_collector_persisted_total"), 1);
+      assert.equal(logCalls, 3);
+      assert.equal(writeLineCalls, 3);
+    } finally {
+      await server.close();
+      storage.close();
+    }
+  });
+});

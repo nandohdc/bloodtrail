@@ -78,6 +78,8 @@ function makeConfig(): CollectorServerConfig {
       COLLECTOR_DB_URL: "postgres://collector_writer@127.0.0.1:5432/audit",
       COLLECTOR_HOST: "127.0.0.1",
       COLLECTOR_PORT: "0",
+      COLLECTOR_METRICS_HOST: "127.0.0.1",
+      COLLECTOR_METRICS_PORT: "0",
       COLLECTOR_API_KEYS_FILE: KEYS_PATH,
       COLLECTOR_DATA_OWNER: "conformance-data-owner",
       COLLECTOR_RETENTION_AUTHORITY: "conformance-retention-owner",

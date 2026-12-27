@@ -24,16 +24,19 @@ import {
 
 import { createApiKeyAuthenticator } from "./api-key-authenticator.js";
 import { ServerConfigurationError, type CollectorServerConfig } from "./config.js";
+import { PROMETHEUS_CONTENT_TYPE, formatPrometheusMetrics } from "./prometheus-metrics.js";
+import {
+  emitRequestLog,
+  type RequestLogEntry,
+  type RequestLogSink,
+} from "./request-log.js";
 
-export interface RequestLogEntry {
-  readonly outcome: string;
-  readonly status: number;
-  readonly latencyMs: number;
-}
+export type { RequestLogEntry } from "./request-log.js";
 
 export interface CollectorServerDependencies {
   readonly storage: StoragePort;
   readonly log?: (entry: RequestLogEntry) => void;
+  readonly writeLogLine?: (line: string) => void;
   readonly now?: () => number;
 }
 
@@ -44,6 +47,7 @@ export interface CollectorServerAddress {
 
 export interface CollectorServerHandle {
   readonly address: CollectorServerAddress;
+  readonly metricsAddress: CollectorServerAddress;
   metrics(): Readonly<IngressMetrics>;
   close(): Promise<void>;
 }
@@ -51,7 +55,9 @@ export interface CollectorServerHandle {
 interface HttpReply {
   readonly status: number;
   readonly outcome: string;
-  readonly body: unknown;
+  readonly contentType?: string;
+  readonly rawBody?: string;
+  readonly body?: unknown;
   readonly closeConnection: boolean;
   readonly headers?: Readonly<Record<string, string>>;
 }
@@ -59,12 +65,13 @@ interface HttpReply {
 interface RequestContext {
   readonly req: IncomingMessage;
   readonly res: ServerResponse;
-  readonly log: CollectorServerDependencies["log"];
+  readonly sink: RequestLogSink;
   readonly startedAt: number;
 }
 
 const EVENTS_PATH = "/v1/events";
 const HEALTHZ_PATH = "/healthz";
+const METRICS_PATH = "/metrics";
 const MIN_REQUEST_TIMEOUT_MS = 100;
 const MAX_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_CONNECTION_CHECK_INTERVAL_MS = 1_000;
@@ -101,33 +108,28 @@ function isStoragePort(value: unknown): value is StoragePort {
   return typeof value["deleteExpired"] === "function";
 }
 
-function assertValidHost(config: CollectorServerConfig): void {
-  const host: unknown = config.host;
-  if (typeof host !== "string" || host.length === 0) {
-    throw new ServerConfigurationError("collector server host must be a non-empty string");
-  }
-  if (host.trim() !== host) {
-    throw new ServerConfigurationError("collector server host must be a non-empty string");
+function assertValidHostValue(host: unknown, label: string): void {
+  if (typeof host !== "string" || host.length === 0 || host.trim() !== host || host.includes("\0")) {
+    throw new ServerConfigurationError(`collector server ${label} must be a non-empty string`);
   }
 }
 
-function assertValidPort(config: CollectorServerConfig): void {
-  const port = config.port;
-  if (!Number.isSafeInteger(port)) {
-    throw new ServerConfigurationError("collector server port must be an integer between 0 and 65535");
-  }
-  if (port < 0 || port > 65_535) {
-    throw new ServerConfigurationError("collector server port must be an integer between 0 and 65535");
+function assertValidPortValue(port: number, label: string): void {
+  if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) {
+    throw new ServerConfigurationError(`collector server ${label} must be an integer between 0 and 65535`);
   }
 }
 
 function assertValidRequestTimeout(config: CollectorServerConfig): void {
   const timeoutMs = config.requestTimeoutMs;
-  if (!Number.isSafeInteger(timeoutMs)) {
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < MIN_REQUEST_TIMEOUT_MS || timeoutMs > MAX_REQUEST_TIMEOUT_MS) {
     throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
   }
-  if (timeoutMs < MIN_REQUEST_TIMEOUT_MS || timeoutMs > MAX_REQUEST_TIMEOUT_MS) {
-    throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
+}
+
+function assertDistinctServerPorts(config: CollectorServerConfig): void {
+  if (config.port !== 0 && config.port === config.metricsPort) {
+    throw new ServerConfigurationError("collector server metricsPort must differ from port");
   }
 }
 
@@ -141,8 +143,11 @@ function validateServerParameters(
   if (!isRecord(config)) {
     throw new ServerConfigurationError("collector server configuration is required");
   }
-  assertValidHost(config);
-  assertValidPort(config);
+  assertValidHostValue(config.host, "host");
+  assertValidPortValue(config.port, "port");
+  assertValidHostValue(config.metricsHost, "metricsHost");
+  assertValidPortValue(config.metricsPort, "metricsPort");
+  assertDistinctServerPorts(config);
   assertValidRequestTimeout(config);
 }
 
@@ -277,11 +282,39 @@ function routeRefusal(req: IncomingMessage): HttpReply | null {
   return null;
 }
 
+function metricsReply(req: IncomingMessage, ingress: CollectorIngress): HttpReply {
+  if (req.url !== METRICS_PATH) {
+    return {
+      status: 404,
+      outcome: "not_found",
+      body: { error: "not_found" },
+      closeConnection: true,
+    };
+  }
+  if (req.method !== "GET") {
+    return {
+      status: 405,
+      outcome: "method_not_allowed",
+      body: { error: "method_not_allowed" },
+      closeConnection: true,
+      headers: { allow: "GET" },
+    };
+  }
+  return {
+    status: 200,
+    outcome: "metrics",
+    contentType: PROMETHEUS_CONTENT_TYPE,
+    rawBody: formatPrometheusMetrics(ingress.metrics()),
+    closeConnection: false,
+    headers: { "cache-control": "no-store" },
+  };
+}
+
 function writeReply(req: IncomingMessage, res: ServerResponse, reply: HttpReply): void {
-  const payload = JSON.stringify(reply.body);
+  const payload = reply.rawBody ?? JSON.stringify(reply.body);
   const payloadBytes = UTF8_ENCODER.encode(payload);
   const headers: Record<string, string> = {
-    "content-type": "application/json",
+    "content-type": reply.contentType ?? "application/json",
     "content-length": String(payloadBytes.byteLength),
     ...reply.headers,
   };
@@ -300,16 +333,11 @@ function isClientAbort(req: IncomingMessage, error: unknown): boolean {
 }
 
 function emitLog(ctx: RequestContext, reply: HttpReply): void {
-  if (ctx.log === undefined) return;
-  try {
-    ctx.log({
-      outcome: reply.outcome,
-      status: reply.status,
-      latencyMs: Math.max(0, Date.now() - ctx.startedAt),
-    });
-  } catch {
-    // Logging callbacks must not break request completion.
-  }
+  emitRequestLog(ctx.sink, {
+    outcome: reply.outcome,
+    status: reply.status,
+    latencyMs: Math.max(0, Date.now() - ctx.startedAt),
+  });
 }
 
 function sendIfOpen(ctx: RequestContext, reply: HttpReply): void {
@@ -320,11 +348,67 @@ function sendIfOpen(ctx: RequestContext, reply: HttpReply): void {
 
 function createRequestHandler(
   ingress: CollectorIngress,
-  log: CollectorServerDependencies["log"],
+  sink: RequestLogSink,
+  socketStartTimes: WeakMap<object, number>,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
-    void handleRequest(ingress, { req, res, log, startedAt: Date.now() });
+    const startedAt = Date.now();
+    socketStartTimes.set(req.socket, startedAt);
+    void handleRequest(ingress, { req, res, sink, startedAt });
   };
+}
+
+function createMetricsHandler(
+  ingress: CollectorIngress,
+  sink: RequestLogSink,
+  socketStartTimes: WeakMap<object, number>,
+): (req: IncomingMessage, res: ServerResponse) => void {
+  return (req, res) => {
+    const startedAt = Date.now();
+    socketStartTimes.set(req.socket, startedAt);
+    sendIfOpen({ req, res, sink, startedAt }, metricsReply(req, ingress));
+  };
+}
+
+function isTimeoutErrorCode(code: unknown): boolean {
+  return code === "ERR_HTTP_REQUEST_TIMEOUT" || code === "ERR_HTTP_HEADERS_TIMEOUT";
+}
+
+function isWritableClientSocket(
+  code: unknown,
+  socket: { readonly writable: boolean; readonly writableEnded: boolean; readonly destroyed: boolean },
+): boolean {
+  if (code === "ECONNRESET") return false;
+  return socket.writable && !socket.writableEnded && !socket.destroyed;
+}
+
+function clientErrorLatencyMs(
+  socket: object,
+  socketStartTimes: WeakMap<object, number>,
+  fallbackMs: number,
+): number {
+  const startedAt = socketStartTimes.get(socket);
+  return startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : fallbackMs;
+}
+
+function attachClientErrorHandler(
+  server: Server,
+  sink: RequestLogSink,
+  socketStartTimes: WeakMap<object, number>,
+  requestTimeoutMs: number,
+): void {
+  server.on("clientError", (error, socket) => {
+    const code = (error as { readonly code?: unknown }).code;
+    if (!isWritableClientSocket(code, socket)) return;
+    const latencyMs = clientErrorLatencyMs(socket, socketStartTimes, requestTimeoutMs);
+    if (isTimeoutErrorCode(code)) {
+      socket.end("HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n");
+      emitRequestLog(sink, { outcome: "request_timeout", status: 408, latencyMs });
+      return;
+    }
+    socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
+    emitRequestLog(sink, { outcome: "bad_request", status: 400, latencyMs });
+  });
 }
 
 async function handleRequest(ingress: CollectorIngress, ctx: RequestContext): Promise<void> {
@@ -347,7 +431,7 @@ async function handleRequest(ingress: CollectorIngress, ctx: RequestContext): Pr
   }
 }
 
-function listenServer(server: Server, config: CollectorServerConfig): Promise<CollectorServerAddress> {
+function listenServer(server: Server, host: string, port: number): Promise<CollectorServerAddress> {
   return new Promise((resolveAddress, rejectAddress) => {
     const onError = (error: Error): void => {
       server.off("listening", onListening);
@@ -364,7 +448,7 @@ function listenServer(server: Server, config: CollectorServerConfig): Promise<Co
     };
     server.once("error", onError);
     server.once("listening", onListening);
-    server.listen(config.port, config.host);
+    server.listen(port, host);
   });
 }
 
@@ -378,22 +462,60 @@ function closeServer(server: Server): Promise<void> {
   });
 }
 
+async function closeBothServers(ingressServer: Server, metricsServer: Server): Promise<void> {
+  const results = await Promise.allSettled([closeServer(ingressServer), closeServer(metricsServer)]);
+  for (const result of results) {
+    if (result.status === "rejected") {
+      throw result.reason;
+    }
+  }
+}
+
+function buildLogSink(dependencies: CollectorServerDependencies): RequestLogSink {
+  return {
+    ...(dependencies.log !== undefined ? { log: dependencies.log } : {}),
+    ...(dependencies.writeLogLine !== undefined ? { writeLogLine: dependencies.writeLogLine } : {}),
+  };
+}
+
+async function bindBothServers(
+  ingressServer: Server,
+  metricsServer: Server,
+  config: CollectorServerConfig,
+): Promise<{ readonly address: CollectorServerAddress; readonly metricsAddress: CollectorServerAddress }> {
+  const address = await listenServer(ingressServer, config.host, config.port);
+  try {
+    const metricsAddress = await listenServer(metricsServer, config.metricsHost, config.metricsPort);
+    return { address, metricsAddress };
+  } catch (error) {
+    await closeServer(ingressServer).catch(() => undefined);
+    throw error;
+  }
+}
+
 export async function startCollectorServer(
   config: CollectorServerConfig,
   dependencies: CollectorServerDependencies,
 ): Promise<CollectorServerHandle> {
   validateServerParameters(config, dependencies);
   const ingress = buildIngress(config, dependencies);
-  const server = createServer(buildServerOptions(config), createRequestHandler(ingress, dependencies.log));
-  const address = await listenServer(server, config);
+  const options = buildServerOptions(config);
+  const sink = buildLogSink(dependencies);
+  const socketStartTimes = new WeakMap<object, number>();
+  const ingressServer = createServer(options, createRequestHandler(ingress, sink, socketStartTimes));
+  const metricsServer = createServer(options, createMetricsHandler(ingress, sink, socketStartTimes));
+  attachClientErrorHandler(ingressServer, sink, socketStartTimes, config.requestTimeoutMs);
+  attachClientErrorHandler(metricsServer, sink, socketStartTimes, config.requestTimeoutMs);
+  const { address, metricsAddress } = await bindBothServers(ingressServer, metricsServer, config);
   let closed = false;
   return {
     address,
+    metricsAddress,
     metrics: () => ingress.metrics(),
     close: async () => {
       if (closed) return;
       closed = true;
-      await closeServer(server);
+      await closeBothServers(ingressServer, metricsServer);
     },
   };
 }
