@@ -60,6 +60,18 @@ Where a Hermes Kanban task does back a run, keep recording it:
 
     Hermes-Task: t_abcd1234
 
+## Verification commands in tickets
+
+When a ticket's verification instructions invoke the OpenSpec CLI (for example
+`openspec validate <change-id> --strict`), pin the command to
+`@fission-ai/openspec@1.9.0`:
+
+    npx -y @fission-ai/openspec@1.9.0 validate <change-id> --strict
+
+Strict validation fails on requirement-length warnings (`>500` characters)
+starting at `1.14.1`, including later `1.x` and all tested `2.x` releases
+(#999).
+
 ## Hermes Kanban
 
 The board still exists and fleet runs still use it. Two rules keep it from

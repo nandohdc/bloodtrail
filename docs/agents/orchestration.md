@@ -129,6 +129,23 @@ There is no root `package.json`. Every npm command names its workspace:
 Use Node 24 or 26 for the SDK; the contract and research workspaces require
 `>=26.5.0`. Install per workspace with `npm ci --prefix <workspace>`.
 
+### OpenSpec CLI
+
+Repository verification pins `@fission-ai/openspec@1.9.0`. Invoke strict
+validation with the pinned version rather than `@latest` or an unpinned global
+install:
+
+    npx -y @fission-ai/openspec@1.9.0 validate --all --strict
+    npx -y @fission-ai/openspec@1.9.0 validate <change-id> --strict
+
+Starting at `1.14.1` (including later `1.x` releases through `1.17.0` and all
+tested `2.x` releases), the CLI turns its requirement-length warning (`>500`
+characters) into a `--strict` failure across canonical specs and active changes
+(#999). Where a ticket or verification command writes
+`openspec validate ... --strict`, run it with `@fission-ai/openspec@1.9.0` (and
+keep `1.9.0` on `PATH` when running
+`npm run verify --prefix packages/security-audit-sdk-core`).
+
 ### Check for generated drift before validating
 
 `validate` runs `generate` as its first step, which rewrites `src/generated/`
