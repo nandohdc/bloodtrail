@@ -108,12 +108,17 @@ function isStoragePort(value: unknown): value is StoragePort {
   return typeof value["deleteExpired"] === "function";
 }
 
+function isValidHostString(host: unknown): host is string {
+  if (typeof host !== "string") return false;
+  if (host.length === 0) return false;
+  if (host.trim() !== host) return false;
+  return !host.includes("\0");
+}
+
 function assertValidHostValue(host: unknown, label: string): void {
-  const message = `collector server ${label} must be a non-empty string`;
-  if (typeof host !== "string") throw new ServerConfigurationError(message);
-  if (host.length === 0) throw new ServerConfigurationError(message);
-  if (host.trim() !== host) throw new ServerConfigurationError(message);
-  if (host.includes("\0")) throw new ServerConfigurationError(message);
+  if (!isValidHostString(host)) {
+    throw new ServerConfigurationError(`collector server ${label} must be a non-empty string`);
+  }
 }
 
 function assertValidPortValue(port: number, label: string): void {
