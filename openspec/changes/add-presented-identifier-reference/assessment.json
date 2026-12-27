@@ -5,11 +5,11 @@
   "decision": "direct_implementation",
   "forces": [
     "Stage P run 3 proved contract 2.1.0 has no field that honestly carries a failed login's target without violating authority semantics or disclosing account existence (ADR 0014, #805), and G33 requires a separate governed contract minor version without redefining existing fields.",
-    "Presented login identifiers are attacker-controlled claims, so the new field must sit outside authentication.* with fixed client_claim trust, restricted privacy, and a host-computed 32-byte HMAC-SHA-256 reference so Core never holds keys or raw identifiers.",
-    "First-factor authentication failures must not disclose whether an account exists, requiring identical computation and presence policy for known and unknown identifiers, omission on identifierless flows, and no stored-account hashing on mfa_failed or rate_limited.",
-    "Structural and Core validation must restrict presented_identifier strictly to authentication.failed and authentication.succeeded while keeping Core transformation hooks from re-keying it and rejecting forged, cast, or cloned Core contexts.",
+    "Presented login identifiers are attacker-controlled claims, so the new field must sit outside authentication.* with fixed client_claim trust, restricted privacy, policy allowed so Core hooks cannot re-key it, and a host-computed 32-byte HMAC-SHA-256 reference.",
+    "First-factor failures must not disclose account existence: identical computation, presence policy, and account-independent namespace selection for known/unknown identifiers, omission on identifierless flows, and no stored-account hashing on mfa_failed/rate_limited.",
+    "Structural and Core validation must restrict presented_identifier strictly to authentication.failed and authentication.succeeded while rejecting forged, cast, or cloned Core contexts, bumping SDK Core and Node from 0.4.0 to 0.5.0, and updating Core brand counts 35/19 to 36/20.",
     "Collector ingestion must preserve the exact frozen 2.1.0 validator alongside 2.2.0 in an explicit version registry so 2.1.0 outbox records relay unchanged and existing SQLite/PostgreSQL rows remain readable without migration or deduplication changes.",
-    "Every contract version pin across all seven workspaces, CRA schema/checker/fixtures, and currency-gated docs must move atomically in one PR after add-collector-live-poc-deployment is archived (P11c), followed by separate fold (with recomputed normative pin) and archive PRs."
+    "Implementation waits for add-collector-live-poc-deployment archive (P11c); G7b advances contract 2.2.0, packages, docs, and schema enums atomically, G7b-cra advances REQUIRED_CONTRACT and CRA fixtures against the 2.2.0 base, G7c folds specs/pin/R3-T038, and G7d archives."
   ],
   "applicability": {
     "triggers_matched": [
@@ -44,7 +44,10 @@
     "openspec/governance/schemas/contract-reuse.schema.json",
     "openspec/tests/contract-reuse/",
     "openspec/governance/normative-precedence-pins/",
+    "openspec/tests/design-pattern-governance/mutation-assurance.test.mjs",
+    "openspec/tests/design-pattern-governance/owner-decision-quote.test.mjs",
     ".github/scripts/check-contract-version-currency.mjs",
+    "docs/fraud-evidence/",
     "CLAUDE.md",
     "README.md",
     "SECURITY.md",
@@ -54,20 +57,20 @@
     {
       "id": "approach-top-level-branded-claim-with-collector-registry",
       "kind": "direct_implementation",
-      "summary": "Add optional top-level closed presented_identifier {reference, scope_id, key_id} at fixed client_claim trust in contract 2.2.0 restricted structurally and in Core to authentication.failed and authentication.succeeded, expose a WeakMap-branded Core presentedIdentifier() constructor without holding keys or raw identifiers, preserve the exact 2.1.0 validator in a collector version registry alongside 2.2.0, amend fraud-evidence-profile in the same change, and advance all version pins atomically after P11c.",
+      "summary": "Add optional top-level closed presented_identifier {reference, scope_id, key_id} at fixed client_claim trust and policy allowed in contract 2.2.0 restricted to authentication.failed/succeeded, expose a WeakMap-branded Core presentedIdentifier() constructor with 0.4.0->0.5.0 Core/Node bumps, preserve the frozen 2.1.0 validator in a collector version registry alongside 2.2.0, amend fraud-evidence-profile and docs/fraud-evidence, and advance REQUIRED_CONTRACT in G7b-cra before fold.",
       "forces_addressed": [
         "Stage P run 3 proved contract 2.1.0 has no field that honestly carries a failed login's target without violating authority semantics or disclosing account existence (ADR 0014, #805), and G33 requires a separate governed contract minor version without redefining existing fields.",
-        "Presented login identifiers are attacker-controlled claims, so the new field must sit outside authentication.* with fixed client_claim trust, restricted privacy, and a host-computed 32-byte HMAC-SHA-256 reference so Core never holds keys or raw identifiers.",
-        "First-factor authentication failures must not disclose whether an account exists, requiring identical computation and presence policy for known and unknown identifiers, omission on identifierless flows, and no stored-account hashing on mfa_failed or rate_limited.",
-        "Structural and Core validation must restrict presented_identifier strictly to authentication.failed and authentication.succeeded while keeping Core transformation hooks from re-keying it and rejecting forged, cast, or cloned Core contexts.",
+        "Presented login identifiers are attacker-controlled claims, so the new field must sit outside authentication.* with fixed client_claim trust, restricted privacy, policy allowed so Core hooks cannot re-key it, and a host-computed 32-byte HMAC-SHA-256 reference.",
+        "First-factor failures must not disclose account existence: identical computation, presence policy, and account-independent namespace selection for known/unknown identifiers, omission on identifierless flows, and no stored-account hashing on mfa_failed/rate_limited.",
+        "Structural and Core validation must restrict presented_identifier strictly to authentication.failed and authentication.succeeded while rejecting forged, cast, or cloned Core contexts, bumping SDK Core and Node from 0.4.0 to 0.5.0, and updating Core brand counts 35/19 to 36/20.",
         "Collector ingestion must preserve the exact frozen 2.1.0 validator alongside 2.2.0 in an explicit version registry so 2.1.0 outbox records relay unchanged and existing SQLite/PostgreSQL rows remain readable without migration or deduplication changes.",
-        "Every contract version pin across all seven workspaces, CRA schema/checker/fixtures, and currency-gated docs must move atomically in one PR after add-collector-live-poc-deployment is archived (P11c), followed by separate fold (with recomputed normative pin) and archive PRs."
+        "Implementation waits for add-collector-live-poc-deployment archive (P11c); G7b advances contract 2.2.0, packages, docs, and schema enums atomically, G7b-cra advances REQUIRED_CONTRACT and CRA fixtures against the 2.2.0 base, G7c folds specs/pin/R3-T038, and G7d archives."
       ]
     },
     {
       "id": "approach-place-inside-authentication-and-core-hooks",
       "kind": "alternative",
-      "summary": "Place presented_identifier inside authentication.* as a transform_required field whose HMAC is computed by an SDK Core transformation hook.",
+      "summary": "Place presented_identifier inside authentication.* as a transform_required or conditionally_allowed field whose HMAC is computed by an SDK Core transformation hook.",
       "forces_addressed": [
         "Stage P run 3 proved contract 2.1.0 has no field that honestly carries a failed login's target without violating authority semantics or disclosing account existence (ADR 0014, #805), and G33 requires a separate governed contract minor version without redefining existing fields."
       ]
@@ -85,7 +88,7 @@
       "kind": "alternative",
       "summary": "Reuse actor.display_name, subject.id, or credential.reference in contract 2.1.0 to carry a keyed presented login identifier without a contract minor move.",
       "forces_addressed": [
-        "First-factor authentication failures must not disclose whether an account exists, requiring identical computation and presence policy for known and unknown identifiers, omission on identifierless flows, and no stored-account hashing on mfa_failed or rate_limited."
+        "First-factor failures must not disclose account existence: identical computation, presence policy, and account-independent namespace selection for known/unknown identifiers, omission on identifierless flows, and no stored-account hashing on mfa_failed/rate_limited."
       ]
     }
   ],
@@ -98,10 +101,10 @@
   "rejection_reasons": {
     "approach-place-inside-authentication-and-core-hooks": {
       "forces": [
-        "Presented login identifiers are attacker-controlled claims, so the new field must sit outside authentication.* with fixed client_claim trust, restricted privacy, and a host-computed 32-byte HMAC-SHA-256 reference so Core never holds keys or raw identifiers.",
-        "Structural and Core validation must restrict presented_identifier strictly to authentication.failed and authentication.succeeded while keeping Core transformation hooks from re-keying it and rejecting forged, cast, or cloned Core contexts."
+        "Presented login identifiers are attacker-controlled claims, so the new field must sit outside authentication.* with fixed client_claim trust, restricted privacy, policy allowed so Core hooks cannot re-key it, and a host-computed 32-byte HMAC-SHA-256 reference.",
+        "Structural and Core validation must restrict presented_identifier strictly to authentication.failed and authentication.succeeded while rejecting forged, cast, or cloned Core contexts, bumping SDK Core and Node from 0.4.0 to 0.5.0, and updating Core brand counts 35/19 to 36/20."
       ],
-      "reason": "authentication.* carries authentication-authority facts rather than untrusted claims, and Core transformation hooks receive only per-event purpose and resolved tenant, cannot select a lookup-namespace key before tenant resolution, and do not propagate key_id into occurrences (triage Q1, Q4, Q7, Q11)."
+      "reason": "authentication.* carries authentication-authority facts rather than untrusted claims, and Core transformation hooks (allowed on both transform_required and conditionally_allowed) receive only per-event purpose and resolved tenant, cannot select a lookup-namespace key before tenant resolution, and do not propagate key_id into occurrences (triage Q1, Q4, Q7, Q11)."
     },
     "approach-upconvert-2-1-0-in-collector": {
       "forces": [
@@ -128,16 +131,16 @@
   "invariant_evidence": {
     "implementation-closed-top-level-presented-identifier": {
       "task_ids": [
-        "2.2",
+        "2.3",
         "3.3"
       ],
       "evidence_ids": [
-        "contract validate positive/negative fixtures and SDK Core schema tests prove closed {reference, scope_id, key_id} shape, 43-char canonical unpadded base64url reference, bounded <=64-char opaque scope_id/key_id, fixed client_claim trust floor under risk.model.provenance, and restricted privacy"
+        "contract validate positive/negative fixtures and SDK Core schema tests prove closed {reference, scope_id, key_id} shape, 43-char canonical unpadded base64url reference, bounded <=64-char opaque scope_id/key_id, fixed client_claim trust floor under risk.model.provenance, policy allowed, and restricted privacy"
       ]
     },
     "implementation-auth-only-event-allowlist": {
       "task_ids": [
-        "2.2",
+        "2.3",
         "3.1",
         "3.3"
       ],
@@ -151,12 +154,12 @@
         "3.3"
       ],
       "evidence_ids": [
-        "Core tests and authority-scope verification prove presentedIdentifier() brands via brandRegistry WeakMap, rejects forged/cast/cloned/duplicate-copy objects, updates frozen exports (62 values / 93 types) without changing Node exports, and transformation hooks never re-key presented_identifier.*"
+        "Core tests and authority-scope verification prove presentedIdentifier() brands via brandRegistry WeakMap, rejects forged/cast/cloned/duplicate-copy objects, updates frozen exports (62 values / 93 types) and brand counts (36 constructors / 20 kinds) without changing Node exports, and refuses hooks registered on presented_identifier.* at construction"
       ]
     },
     "implementation-collector-dual-version-registry": {
       "task_ids": [
-        "2.1",
+        "2.2",
         "4.1"
       ],
       "evidence_ids": [
@@ -165,23 +168,26 @@
     },
     "implementation-synchronized-2-2-0-pins-and-cra": {
       "task_ids": [
+        "2.1",
         "4.2",
         "4.3",
+        "4.4",
         "5.1",
         "5.2"
       ],
       "evidence_ids": [
-        "all seven workspace validates, check-contract-version-currency, CRA schema keeping 2.1.0 alongside 2.2.0, disposable-clone CRA check against a 2.2.0 base, and recomputed normative-precedence pin pass"
+        "G7b moves Core/Node 0.4.0->0.5.0, contract 2.2.0, schema enums, owner-decision-quote.test.mjs, docs/fraud-evidence, and currency docs with IMPLEMENT auth and compatibility-decision.json; G7b-cra moves REQUIRED_CONTRACT and CRA fixtures against the 2.2.0 base; G7c folds specs, normative pin, and R3-T038 pin"
       ]
     },
     "implementation-profile-2-1-0-scoped-and-2-2-0-grouping": {
       "task_ids": [
         "1.1",
         "3.3",
+        "4.2",
         "5.1"
       ],
       "evidence_ids": [
-        "fraud-evidence-profile delta preserves 2.1.0 prohibitions scoped to 2.1.0, permits 2.2.0 per-target grouping by (scope_id, key_id, reference), forbids cross-key_id comparison and raw identifiers, and Core tests prove known/unknown first-factor parity, omitted identifierless flows, and mfa_failed/rate_limited non-target rules"
+        "fraud-evidence-profile delta and docs/fraud-evidence preserve 2.1.0 prohibitions scoped to 2.1.0, permit 2.2.0 per-target grouping by (scope_id, key_id, reference), forbid cross-key_id comparison and raw identifiers, and Core tests prove known/unknown first-factor parity including namespace-selection independence, omitted identifierless flows, and mfa_failed/rate_limited non-target rules"
       ]
     }
   },
@@ -195,12 +201,14 @@
     "1.3",
     "2.1",
     "2.2",
+    "2.3",
     "3.1",
     "3.2",
     "3.3",
     "4.1",
     "4.2",
     "4.3",
+    "4.4",
     "5.1",
     "5.2",
     "6.1"

@@ -25,9 +25,11 @@ present. Consumers SHALL NOT derive a failed-login target from any other field, 
 On a **first-factor** authentication failure, outcome reasons, failure reasons, outcome messages and
 resource content SHALL NOT distinguish an identifier that matches an account from one that does not
 (G36). On contract `2.2.0`, known and unknown first-factor identifiers SHALL undergo identical
-`presented_identifier` computation and follow the same presence policy; identifierless flows such as
-discoverable passkeys or SSO assertions SHALL omit `presented_identifier`, while flows collecting a
-typed identifier follow the normal rule.
+`presented_identifier` computation, follow the same presence policy, and select their lookup
+namespace (`scope_id`) independently of whether the identifier matched an account (a host SHALL NOT
+select a tenant `scope_id` for a matched identifier and a platform `scope_id` for an unmatched
+identifier); identifierless flows such as discoverable passkeys or SSO assertions SHALL omit
+`presented_identifier`, while flows collecting a typed identifier follow the normal rule.
 
 Second-factor `mfa_failed` and per-account lockout `rate_limited` reasons are allowed once
 first-factor resolution has made disclosure inherent, but SHALL still carry no target, subject,
@@ -37,8 +39,8 @@ host still holds the identifier presented in the same login transaction, and SHA
 from the resolved account's stored identifiers.
 
 #### Scenario: Matched and unmatched first-factor failure
-- **WHEN** first-factor authentication fails for either a matched or an unmatched presented identifier
-- **THEN** outcome reasons, failure reasons, outcome messages, resource content, and `presented_identifier` computation and presence do not disclose which account-existence case occurred
+- **WHEN** first-factor authentication fails for either a matched or an unmatched presented identifier at the same authentication entry point
+- **THEN** outcome reasons, failure reasons, outcome messages, resource content, and `presented_identifier` lookup-namespace (`scope_id`) selection, computation, and presence do not disclose which account-existence case occurred
 
 #### Scenario: Second-factor failure
 - **WHEN** a second-factor challenge fails after the first factor has resolved the account

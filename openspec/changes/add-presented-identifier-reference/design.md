@@ -20,9 +20,9 @@ Add an optional top-level object `presented_identifier` to `contracts/security-a
 - **Exact closed member set (Q1):** `{ reference, scope_id, key_id }`, each `r: "required"` with `required_with: "presented_identifier"`, so the object is optional as a whole and all three members are required whenever it is present. Generated Draft 2020-12 JSON Schema sets `additionalProperties: false` and `unevaluatedProperties: false`.
 - **Not inside `authentication.*` (Q1):** `authentication.*` remains reserved for authentication-authority facts (`authenticated_identity` row in `authority_matrix`). `presented_identifier.*` is added to the existing `claimed_identity` row in `authority_matrix`.
 - **Fixed `client_claim` trust without a nested `provenance` object (Q1; writer design choice — for review):** All three fields carry `a: "claimed_identity"` and `trust: "client_claim"` in `fields[]`, matching existing `client_claim` fields such as `tenant.claimed_tenant_id`, `source.client_reported.*`, and `request.user_agent`. Keeping the closed 3-member shape from Q1 avoids introducing a second in-event provenance carrier (which would re-open `derived-field-trust-semantics`'s single-carrier closure rule) while ensuring that any `risk.model.provenance.derived_from` listing `presented_identifier.reference`, `presented_identifier.scope_id`, or `presented_identifier.key_id` is floored at `client_claim` automatically.
-- **Privacy, policy, retention, compatibility (Q11):**
-  - `privacy`: `"restricted"` on all three members (writer design choice — conservative uniform `"restricted"` classification across the object so `scope_id`/`key_id` cannot leak namespace/epoch metadata into lower-privilege exports).
-  - `policy`: `"conditionally_allowed"` on all three members (explicitly not `"transform_required"`, so SDK Core transformation hooks never re-key `presented_identifier.*`).
+- **Privacy, policy, retention, compatibility (Q11; writer design choice — for review):**
+  - `privacy`: `"restricted"` on all three members (conservative uniform `"restricted"` classification across the object so `scope_id`/`key_id` cannot leak namespace/epoch metadata into lower-privilege exports).
+  - `policy`: `"allowed"` on all three members (not `"transform_required"` and not `"conditionally_allowed"`). In `packages/security-audit-sdk-core/src/internal.ts`, `isTransformableFieldPath` permits transformation hooks on both `transform_required` and `conditionally_allowed` paths and rejects `allowed` paths (matching 9 existing `restricted` + `allowed` fields in the contract). Using `"allowed"` guarantees that SDK Core rejects any transformation hook registered on `presented_identifier.*` at construction and never re-keys the host-computed reference. Event-level restriction to `authentication.failed` and `authentication.succeeded` is enforced structurally by Draft 2020-12 `allOf` and semantically in Core (D3).
   - `retention`: `"security_standard"` (matching `authentication.failed` and `authentication.succeeded`).
   - `compat`: `"additive"`.
 - **No new `contract.source.json` top-level sections:** Uses existing `source_shape` keys in `openspec/governance/normative-source-precedence.json` (`metadata`, `authority_matrix`, `fields`, `adrs`).
@@ -90,7 +90,7 @@ Core never holds HMAC keys, raw presented identifiers, or normalization logic. T
 
 ### D5. Disclosure and Edge-Case Flows (Q5, Q6, Q10)
 
-- **Known vs unknown first-factor parity (Q5):** First-factor authentication failures for matched and unmatched identifiers follow identical computation and the same presence policy. Tests prove identical output structure and computation behavior across known and unknown first-factor inputs.
+- **Known vs unknown first-factor parity and namespace independence (Q5):** First-factor authentication failures for matched and unmatched identifiers follow identical computation, identical presence policy, and **account-existence-independent lookup-namespace (`scope_id`) selection**: the host MUST determine `scope_id` solely from the request's lookup boundary (tenant route when tenant-scoped, platform namespace when global or before tenant resolution) and MUST NOT choose a tenant `scope_id` for a matched identifier and a platform `scope_id` for an unmatched identifier. Tests prove identical output structure, computation behavior, and namespace selection across known and unknown first-factor inputs.
 - **Identifierless flows (Q6):** Discoverable passkeys, SSO assertions, and other flows that collect no presented identifier omit `presented_identifier` entirely. Flows that collect a typed identifier follow the normal rule. First-factor passkey `credential_types` stays deferred to `#997`.
 - **Second-factor and per-account lockout failures (Q10):** `mfa_failed` and `rate_limited` failures may carry `presented_identifier` only when the host still holds the identifier presented in the same login transaction. Hosts MUST NEVER compute `presented_identifier` from the resolved account's stored identifiers, and these failures still carry no `subject`, `credential.reference`, or account target (preserving the existing failed-authentication target-refusal rule in Core).
 
@@ -106,12 +106,13 @@ Core never holds HMAC keys, raw presented identifiers, or normalization logic. T
 - **Error-code mapping (writer design choice — for review):**
   - In `src/validation/schema.ts`, failures under `/presented_identifier` map consistently with `/client_evidence`: unknown/extra properties → `UNKNOWN_CATALOG_VALUE`, format/length/missing member → `FIELD_LIMIT_EXCEEDED`, and root `allOf` / disallowed-event rejection → `SDK_SEMANTIC_VALIDATION_FAILED` (with path `/presented_identifier`) so diagnostics are bounded, deterministic, and require no new contract error code.
   - In `src/validation/semantic.ts`, if `event.presented_identifier !== undefined` and `event.event.name` is neither `bloodtrail.audit.authentication.failed` nor `bloodtrail.audit.authentication.succeeded`, return `failure("SDK_SEMANTIC_VALIDATION_FAILED", "validation", "/presented_identifier")`.
-- **Frozen public surface updates:**
+- **Hook non-transformability (Q11):** Because all three `presented_identifier.*` fields carry `policy: "allowed"`, `isTransformableFieldPath` rejects them and SDK construction refuses any hook registered for `presented_identifier.reference`, `presented_identifier.scope_id`, or `presented_identifier.key_id`.
+- **Frozen public surface and spec updates:**
   - `packages/security-audit-sdk-core/src/index.ts` exports `presentedIdentifier` and `PresentedIdentifierContext`.
   - `packages/security-audit-sdk-core/scripts/check-exports.mjs` updates `FROZEN_VALUE_EXPORTS` (61 → 62) and `FROZEN_TYPE_EXPORTS` (92 → 93).
   - `packages/security-audit-sdk-core/adr/012-frozen-public-api-surface.md` updates the documented counts.
-  - `packages/security-audit-sdk-core/tests/verification/authority-scope.test.mjs` updates the constructor/brand enumeration (35 → 36, 19 → 20).
-- **Node binding unchanged (Q13):** `packages/security-audit-sdk-node/src/index.ts` and its frozen export list do NOT change.
+  - `packages/security-audit-sdk-core/tests/verification/authority-scope.test.mjs` updates the constructor/brand enumeration (35 → 36, 19 → 20), matching the `MODIFIED` requirements in `specs/security-audit-sdk-core/spec.md`.
+- **Node binding exports unchanged (Q13):** `packages/security-audit-sdk-node/src/index.ts` and its frozen export list do NOT change.
 
 ### D7. Collector Multi-Version Validator Registry and Storage Compatibility (Q13)
 
@@ -120,7 +121,7 @@ Core never holds HMAC keys, raw presented identifiers, or normalization logic. T
 - **Version-dispatched validation registry (`src/schema.ts`; writer design choice — for review):**
   - Maintain a closed map `VALIDATORS_BY_VERSION = { "2.1.0": validate210, "2.2.0": validate220 }`.
   - Read `schemaVersionOf(value)` inside `validateStructural(value)`:
-    - `"2.1.0"` → run the preserved `2.1.0` validator (so a `2.1.0` event carrying `presented_identifier` fails closed at `schema`!).
+    - `"2.1.0"` → run the preserved `2.1.0` validator (so a `2.1.0` event carrying `presented_identifier` fails closed at `schema`).
     - `"2.2.0"` → run the generated `2.2.0` validator (so `presented_identifier` is accepted on `authentication.failed`/`authentication.succeeded` and rejected on all other events).
     - Any other value (unsupported version such as `"3.0.0"`, or missing/non-string `schema.version`) → run the current (`2.2.0`) validator so structurally malformed bodies still reject at `schema` (`COLLECTOR_SCHEMA_INVALID`), while structurally valid bodies with unsupported versions reach the `version` stage and reject distinctly with `COLLECTOR_VERSION_UNSUPPORTED`. This preserves the fixed stage order `authenticate → size → parse → schema → version → deduplicate → [persist] → accept` and existing ingress tests E6/E7.
 - **Supported set & packaging:**
@@ -130,33 +131,56 @@ Core never holds HMAC keys, raw presented identifiers, or normalization logic. T
   - `check-package-contents.mjs` verifies clean offline install and validates both `2.1.0` and `2.2.0` submissions in its consumer probe.
 - **Deduplication and storage unchanged (Q13):**
   - `deduplicationKeyOf(parsed)` still canonically serializes the whole submission: resubmitting the same `(scope, event.id)` with a changed `schema.version`, `reference`, `scope_id`, or `key_id` is rejected as a conflict.
-  - `SqliteStorage` and `PostgresStorage` schemas require no migration; previously stored `2.1.0` rows remain readable because `"2.1.0"` stays in `SUPPORTED_CONTRACT_VERSIONS`.
+  - `SqliteStorage` and `PostgresStorage` schemas require no migration; previously stored `2.1.0` rows remain readable unchanged because `"2.1.0"` stays in `SUPPORTED_CONTRACT_VERSIONS`.
   - Existing `2.1.0` outbox records relay unchanged through the Node delivery handoff without upconversion.
 
-### D8. Synchronized Version Pins and CRA Dual-Base Verification (Q13, Q14)
+### D8. Synchronized Version Pins, Package Version Steps, and CRA Pin Follow-Up (Q13, Q14)
 
-In the single implementation PR (after `P11c`), advance every pin listed in `CLAUDE.md`'s version-pin table plus the collector-server workspace and `RELEASING.md`:
-1. `contracts/security-audit/source/contract.source.json` (`metadata.*` → `2.2.0`) and all generated contract artifacts (`npm run generate`).
-2. `packages/security-audit-sdk-core/src/generated/` (`npm run generate`), `compatibility.json`, `contract-provenance.json`, `verification-lifecycle.json`, `scripts/check-coherence.mjs`, `scripts/check-compatibility.mjs`, `scripts/check-contract-immutability.mjs`, `scripts/check-changed-paths.mjs`.
-3. `packages/security-audit-sdk-node/compatibility.json`.
-4. `packages/security-audit-collector/compatibility.json`, `scripts/generate-bounds.mjs`, `scripts/check-validator-drift.mjs`, `scripts/copy-generated.mjs`, `scripts/check-package-contents.mjs`, `src/generated/*`.
-5. `packages/security-audit-collector-server/README.md`, `scripts/deliver-synthetic-event.mjs`, and server tests carrying `"2.1.0"` literals.
-6. `openspec/scripts/contract-reuse/check.mjs` (`REQUIRED_CONTRACT = "security-audit@2.2.0"`), `openspec/governance/schemas/contract-reuse.schema.json` (add `"security-audit@2.2.0"` to **both** `assessment` and `exemption` `contract` enums while keeping `1.0.0`, `1.1.0`, `2.0.0`, `2.1.0`), `openspec/tests/contract-reuse/` seed and fixtures, and `openspec/changes/add-presented-identifier-reference/contract-reuse.json`.
-7. `.github/scripts/check-contract-version-currency.mjs` (recorded historical references as needed) and current-tense docs across `packages/security-audit-sdk-core/{API,MIGRATION,README,SECURITY}.md`, its `adr/`, bindings' `src/`, `packages/security-audit-collector/README.md`, `CLAUDE.md`, `README.md`, `SECURITY.md`, and `RELEASING.md`.
+#### Implementation PR (`G7b`, after `P11c`)
 
-**CRA fail-open-once check (`#426`):** Because `openspec/scripts/contract-reuse/check.mjs` reads `contract.source.json` at the reviewed range baseline (`origin/main`), it validates against `2.1.0` during the version-move PR itself. Implementation verification therefore MUST also run `contract-reuse/check.mjs` in a disposable clone whose base commit already carries `2.2.0` with a synthetic subsequent contract-touching change, proving the `2.2.0` CRA pin fails closed after merge.
+Advance the contract, package versions, and every pin that validates against the `2.1.0` → `2.2.0` transition together:
 
-### D9. Delivery Sequence and Lifecycle (Q14, Q15, Q17)
+1. **Contract source and generated artifacts:** `contracts/security-audit/source/contract.source.json` (`metadata.*` → `2.2.0`) and `npm run generate --prefix contracts/security-audit`.
+2. **SDK Core (`0.4.0` → `0.5.0`, per canonical `EXACT_ONE` compatibility-major requirement and ADR-SDK-009):** `packages/security-audit-sdk-core/` `package.json`, `package-lock.json`, `src/generated/` (`npm run generate`), `compatibility.json`, `contract-provenance.json`, `verification-lifecycle.json`, `scripts/check-coherence.mjs`, `scripts/check-compatibility.mjs`, `scripts/check-contract-immutability.mjs`, `scripts/check-changed-paths.mjs`, `adr/009-package-contract-compatibility.md`, `adr/012-frozen-public-api-surface.md`, and consumer docs (`README.md`, `API.md`, `MIGRATION.md`, `SECURITY.md`).
+3. **SDK Node (`0.4.0` → `0.5.0`, matching the `2.1.0` move `74ccbcf`; frozen public export set unchanged per Q13):** `packages/security-audit-sdk-node/` `package.json`, `package-lock.json`, `compatibility.json`, `README.md`, and `2.1.0` outbox relay test.
+4. **Collector (`0.1.0`, unchanged package version under asymmetric `EXPLICIT_SET`):** `packages/security-audit-collector/` `compatibility.json` (`["2.1.0", "2.2.0"]`), `scripts/generate-bounds.mjs`, `scripts/check-validator-drift.mjs`, `scripts/copy-generated.mjs`, `scripts/check-package-contents.mjs`, `src/generated/*`, `README.md`.
+5. **Collector Server (`0.1.0`, unchanged package version):** `packages/security-audit-collector-server/README.md`, `scripts/deliver-synthetic-event.mjs`, and server tests carrying `"2.1.0"` literals.
+6. **CRA schema enum only (keeps `G7b` green against `2.1.0` base):** `openspec/governance/schemas/contract-reuse.schema.json` adds `"security-audit@2.2.0"` to **both** `assessment` and `exemption` `contract` enums while keeping `1.0.0`, `1.1.0`, `2.0.0`, `2.1.0`. This satisfies `.github/scripts/check-contract-version-currency.mjs` immediately on `G7b` (`recordedContractVersions` includes `2.2.0`).
+7. **Governance test helper pin:** `openspec/tests/design-pattern-governance/owner-decision-quote.test.mjs` (`NC-OD-008`, line 860, currently hard-coding `contract_version: "2.1.0"`).
+8. **Contract-version currency, release version table, and fraud-evidence docs:** `.github/scripts/check-contract-version-currency.mjs` (recorded historical references as needed), `CLAUDE.md`, `README.md`, `SECURITY.md`, `RELEASING.md` (canonical version `2.2.0` + 7-row release table updating `security-audit-sdk-core` and `security-audit-sdk-node` to `0.5.0` for `check-package-discovery.mjs`), and `docs/fraud-evidence/{consumer-integration-profile,CONTEXT}.md` (updating `2.1.0`-only statements to cover `2.2.0` `presented_identifier` alongside preserved `2.1.0` rules).
+
+#### Dedicated CRA Pin Follow-Up PR (`G7b-cra`, immediately after `G7b` merges, before `G7c` Fold; writer design choice — departs from `PLAN.md` G7 "advance every pin at once" for `REQUIRED_CONTRACT` alone, for review)
+
+`openspec/scripts/contract-reuse/check.mjs` reads `contracts/security-audit/source/contract.source.json` at the **reviewed range baseline** (`origin/main`) and requires that baseline to equal `REQUIRED_CONTRACT`. Advancing `REQUIRED_CONTRACT` to `security-audit@2.2.0` inside `G7b` (whose `origin/main` base is still `2.1.0`) therefore fails the required `design-pattern-governance` check in both combinations:
+- `REQUIRED_CONTRACT = 2.2.0`, `contract-reuse.json = 2.2.0` → exit `1` (`cra-contract-source-unavailable`);
+- `REQUIRED_CONTRACT = 2.2.0`, `contract-reuse.json = 2.1.0` → exit `1` (`cra-contract-unsupported`).
+
+Following the exact `2.0.0` → `2.1.0` precedent (`74ccbcf` + `795f4c8`, `#426`) without weakening the CRA checker's fail-closed baseline verification:
+- `G7b` keeps `REQUIRED_CONTRACT = "security-audit@2.1.0"` and `add-presented-identifier-reference/contract-reuse.json` at `"security-audit@2.1.0"` (passing `contract-reuse/check.mjs` against `origin/main`'s `2.1.0` baseline).
+- Immediately after `G7b` merges (so `origin/main` now carries `2.2.0`), `G7b-cra` advances `REQUIRED_CONTRACT` in `openspec/scripts/contract-reuse/check.mjs`, the disposable-repo seed and 8 fixtures in `openspec/tests/contract-reuse/` (updating the candidate-transition arm from `2.2.0` to `2.3.0` so it stays non-vacuous, as `795f4c8` did), and `openspec/changes/add-presented-identifier-reference/contract-reuse.json` to `security-audit@2.2.0`, and verifies `contract-reuse/check.mjs` directly against the `2.2.0` `origin/main` base and on a synthetic subsequent contract-touching change.
+
+### D9. Delivery Sequence, Normative-Precedence Inputs, and Lifecycle (Q14, Q15, Q17)
 
 1. **PR 1 — Proposal (`G7a`, this PR):** planning artifacts only under `openspec/changes/add-presented-identifier-reference/`.
 2. **Wait for `P11c`:** do not begin implementation until `add-collector-live-poc-deployment` is archived on `main`.
-3. **PR 2 — Implementation (`G7b`):** one synchronized contract `2.2.0` version-move PR across all workspaces and pins, tested at the agreed seams (`BRIEF.md` §Seams: SDK Core public event methods, generated schema validator, contract gates) plus collector multi-version/storage/packing tests.
-4. **PR 3 — Fold (`G7c`):** fold the four delta specs into `openspec/specs/` and add a new immutable `CURRENT` normative-precedence pin set under `openspec/governance/normative-precedence-pins/` binding the folded `security-audit-event-contract/spec.md` and `2.2.0` `contract.source.json`.
-5. **PR 4 — Archive (`G7d`):** `TZ=UTC npx -y @fission-ai/openspec@1.9.0 archive add-presented-identifier-reference`, staging both sides of the move, landed via merge commit.
-6. **Separate post-archive change (Q15):** synthetic remeasurement of Criterion 1 and per-target counts (Criterion 4) under up to three runs of 5,000 SDK calls within seven days of the first run, each run individually approved by the owner, preserving the `2.1.0` verdict and evidence.
+3. **PR 2 — Implementation (`G7b`):**
+   - **Normative-precedence inputs required before modifying `contract.source.json`:**
+     - Add an unsigned dedicated single-path `IMPLEMENT` authorization record under `openspec/changes/add-presented-identifier-reference/authorizations/` carrying a valid `owner_decision` quote + link (preventing `source-semantic-change-unauthorized`; if the owner has not yet posted an exact implementation authorization quote for `G7b`, STOP before modifying `contract.source.json`).
+     - Add `openspec/changes/add-presented-identifier-reference/compatibility-decision.json` classifying `2.1.0` → `2.2.0` as `minor` (preventing `compatibility-transition-unclassified`).
+   - **Expected pre-fold normative-precedence diagnostics on `G7b`:** `check-normative-precedence.mjs` (which runs `continue-on-error` in CI until fold) is expected to report only `source-capability-conflict` and `fold-pin-set-missing` on `G7b` because `contract.source.json` moves to `2.2.0` in `G7b` while canonical `openspec/specs/security-audit-event-contract/spec.md` and the recomputed `CURRENT` pin set land in the separate fold PR (`G7c`). Any `source-semantic-change-unauthorized` or `compatibility-transition-unclassified` diagnostic on `G7b` is an actual defect.
+   - Land all contract `2.2.0`, SDK Core `0.5.0`, SDK Node `0.5.0`, Collector registry, Collector Server, CRA schema enum, `owner-decision-quote.test.mjs`, `docs/fraud-evidence/`, and currency-gated doc updates in one synchronized version-move PR, tested at `BRIEF.md` §Seams.
+4. **PR 3 — CRA Pin Follow-Up (`G7b-cra`, before Fold):** advance `REQUIRED_CONTRACT`, `openspec/tests/contract-reuse/`, and `add-presented-identifier-reference/contract-reuse.json` to `security-audit@2.2.0` against the `2.2.0` `origin/main` base (D8).
+5. **PR 4 — Fold (`G7c`):**
+   - Fold the four delta specs into `openspec/specs/` and update the `## Purpose` section of `openspec/specs/fraud-evidence-profile/spec.md` (which delta specs cannot modify) to cover both `2.1.0` and `2.2.0` while preserving the ADR 0014 `2.1.0` verdict.
+   - Add a new immutable `CURRENT` normative-precedence pin set under `openspec/governance/normative-precedence-pins/` binding the folded `security-audit-event-contract/spec.md` and `2.2.0` `contract.source.json`.
+   - Update `FOLDED_SINCE_BASE["security-audit-event-contract"]` in `openspec/tests/design-pattern-governance/mutation-assurance.test.mjs` (`R3-T038`) to the new folded canonical spec blob.
+   - Verify `check-normative-precedence.mjs --stage candidate` and `--stage merge` exit `0` (clearing `source-capability-conflict` and `fold-pin-set-missing`).
+6. **PR 5 — Archive (`G7d`):** `TZ=UTC npx -y @fission-ai/openspec@1.9.0 archive add-presented-identifier-reference`, staging both sides of the move, landed via merge commit.
+7. **Separate post-archive change (Q15):** synthetic remeasurement of Criterion 1 and per-target counts (Criterion 4) under up to three runs of 5,000 SDK calls within seven days of the first run, each run needing the owner's own approval, preserving the `2.1.0` verdict and evidence.
 
 ## Open Questions for Review
 
-1. **Concrete format bounds (D2):** Confirm the canonical 32-byte unpadded base64url trailing-character mask (`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`), the opaque identifier regex (`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`), and the versioned domain tag (`"bloodtrail.presented_identifier.v1"`).
-2. **Error-code mapping (D6):** Confirm mapping `/presented_identifier` unknown members to `UNKNOWN_CATALOG_VALUE`, format/length/missing members to `FIELD_LIMIT_EXCEEDED`, and disallowed-event placement to `SDK_SEMANTIC_VALIDATION_FAILED` (reusing existing error codes rather than introducing a new contract error code).
-3. **Collector unrecognized-version dispatch (D7):** Confirm running the current (`2.2.0`) validator for unrecognized `schema.version` values so malformed payloads reject at `schema` and structurally valid unsupported versions reject distinctly at `version` (`COLLECTOR_VERSION_UNSUPPORTED`), preserving existing tests E6 and E7.
+1. **CRA pin follow-up PR (`G7b-cra`, D8):** Confirm splitting `REQUIRED_CONTRACT` + `openspec/tests/contract-reuse/` + `contract-reuse.json` into a dedicated follow-up PR (`G7b-cra`) immediately after `G7b` merges and before Fold `G7c` (matching the `74ccbcf` + `795f4c8` `#426` precedent, departing from `PLAN.md` G7's "advance every pin at once" phrasing for that single pin so `check.mjs` stays strictly fail-closed on baseline equality).
+2. **Concrete format bounds (D2):** Confirm the canonical 32-byte unpadded base64url trailing-character mask (`^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$`), the opaque identifier regex (`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`), and the versioned domain tag (`"bloodtrail.presented_identifier.v1"`).
+3. **Error-code mapping (D6):** Confirm mapping `/presented_identifier` unknown members to `UNKNOWN_CATALOG_VALUE`, format/length/missing members to `FIELD_LIMIT_EXCEEDED`, and disallowed-event placement to `SDK_SEMANTIC_VALIDATION_FAILED` (reusing existing error codes rather than introducing a new contract error code).
+4. **Collector unrecognized-version dispatch (D7):** Confirm running the current (`2.2.0`) validator for unrecognized `schema.version` values so malformed payloads reject at `schema` and structurally valid unsupported versions reject distinctly at `version` (`COLLECTOR_VERSION_UNSUPPORTED`), preserving existing tests E6 and E7.

@@ -12,7 +12,7 @@
   "compatibility_classification": "minor",
   "rationale": "Stage P run 3 proved that contract 2.1.0 has no field that honestly carries a failed login's target without violating authority semantics or disclosing account existence (ADR 0014, #805). Under G33 (#795) and triage Q1-Q17 (#863), this change extends the canonical contract via an additive minor move (2.1.0 to 2.2.0) adding one optional, closed top-level presented_identifier object ({reference, scope_id, key_id}) at fixed client_claim trust, permitted only on authentication.failed and authentication.succeeded. Existing 2.1.0 records remain valid and collector ingestion preserves the exact 2.1.0 validator alongside 2.2.0.",
   "trust_boundary": "The authentication host receives a client-presented login identifier at the request boundary, computes a 32-byte HMAC-SHA-256 reference using its lookup-namespace key and authority lookup-canonical form, and passes only the opaque keyed tuple to SDK Core via a WeakMap-branded constructor. Core never holds keys or raw identifiers; trust is fixed at client_claim under claimed_identity so downstream risk derivations are floored at client_claim and no consumer may treat the reference as authoritative identity or account existence.",
-  "transformation_ownership": "The host owns lookup-canonicalization, namespace key custody, epoch rotation, identical known/unknown computation, and computing the HMAC-SHA-256 reference before SDK construction. Contract and SDK Core validation own closed shape, canonical 43-character unpadded base64url encoding, bounded opaque scope_id/key_id syntax, two-event allow-listing, brand verification, and ensuring Core transformation hooks never re-key the field (policy conditionally_allowed, not transform_required).",
+  "transformation_ownership": "The host owns lookup-canonicalization, namespace key custody, epoch rotation, identical known/unknown computation and namespace selection, and computing the HMAC-SHA-256 reference before SDK construction. Contract and SDK Core validation own closed shape, canonical 43-character unpadded base64url encoding, bounded opaque scope_id/key_id syntax, two-event allow-listing, brand verification, and refusing Core transformation hooks on presented_identifier.* via policy allowed (since isTransformableFieldPath accepts both transform_required and conditionally_allowed).",
   "alternatives": [
     {
       "approach": "reuse",
@@ -34,6 +34,6 @@
   ],
   "assurance_limitations": [
     "This CRA evaluates the proposal's relationship to canonical contract 2.1.0; it does not authorize implementation, activation, deployment, or real-user processing, and AI drafting is not human owner approval.",
-    "Contract validation and Core branding verify shape, encoding, event restriction, and unforgeable Core construction, but cannot attest that a host ran identical known/unknown computation, protected its HMAC keys, or refrained from hashing stored account identifiers on mfa_failed or rate_limited failures."
+    "Contract validation and Core branding verify shape, encoding, event restriction, and unforgeable Core construction, but cannot attest that a host ran identical known/unknown computation and namespace selection, protected its HMAC keys, or refrained from hashing stored account identifiers on mfa_failed or rate_limited failures."
   ]
 }
