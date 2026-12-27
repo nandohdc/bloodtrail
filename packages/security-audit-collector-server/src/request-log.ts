@@ -42,12 +42,15 @@ function safeOutcome(outcome: string): string {
 }
 
 function safeStatus(status: number): number {
-  if (!Number.isSafeInteger(status) || status < 100 || status > 599) return 500;
+  if (!Number.isSafeInteger(status)) return 500;
+  if (status < 100 || status > 599) return 500;
   return status;
 }
 
 function safeLatencyMs(latencyMs: number): number {
-  if (typeof latencyMs !== "number" || !Number.isFinite(latencyMs) || latencyMs < 0) return 0;
+  if (typeof latencyMs !== "number") return 0;
+  if (!Number.isFinite(latencyMs)) return 0;
+  if (latencyMs < 0) return 0;
   return Math.round(latencyMs);
 }
 

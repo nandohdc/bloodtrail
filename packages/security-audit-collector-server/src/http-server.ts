@@ -109,20 +109,25 @@ function isStoragePort(value: unknown): value is StoragePort {
 }
 
 function assertValidHostValue(host: unknown, label: string): void {
-  if (typeof host !== "string" || host.length === 0 || host.trim() !== host || host.includes("\0")) {
-    throw new ServerConfigurationError(`collector server ${label} must be a non-empty string`);
-  }
+  const message = `collector server ${label} must be a non-empty string`;
+  if (typeof host !== "string") throw new ServerConfigurationError(message);
+  if (host.length === 0) throw new ServerConfigurationError(message);
+  if (host.trim() !== host) throw new ServerConfigurationError(message);
+  if (host.includes("\0")) throw new ServerConfigurationError(message);
 }
 
 function assertValidPortValue(port: number, label: string): void {
-  if (!Number.isSafeInteger(port) || port < 0 || port > 65_535) {
-    throw new ServerConfigurationError(`collector server ${label} must be an integer between 0 and 65535`);
-  }
+  const message = `collector server ${label} must be an integer between 0 and 65535`;
+  if (!Number.isSafeInteger(port)) throw new ServerConfigurationError(message);
+  if (port < 0 || port > 65_535) throw new ServerConfigurationError(message);
 }
 
 function assertValidRequestTimeout(config: CollectorServerConfig): void {
   const timeoutMs = config.requestTimeoutMs;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < MIN_REQUEST_TIMEOUT_MS || timeoutMs > MAX_REQUEST_TIMEOUT_MS) {
+  if (!Number.isSafeInteger(timeoutMs)) {
+    throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
+  }
+  if (timeoutMs < MIN_REQUEST_TIMEOUT_MS || timeoutMs > MAX_REQUEST_TIMEOUT_MS) {
     throw new ServerConfigurationError("collector server requestTimeoutMs is out of range");
   }
 }
@@ -379,7 +384,9 @@ function isWritableClientSocket(
   socket: { readonly writable: boolean; readonly writableEnded: boolean; readonly destroyed: boolean },
 ): boolean {
   if (code === "ECONNRESET") return false;
-  return socket.writable && !socket.writableEnded && !socket.destroyed;
+  if (!socket.writable) return false;
+  if (socket.writableEnded) return false;
+  return !socket.destroyed;
 }
 
 function clientErrorLatencyMs(
