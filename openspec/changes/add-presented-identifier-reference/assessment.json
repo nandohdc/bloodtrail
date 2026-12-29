@@ -177,7 +177,7 @@
         "5.2"
       ],
       "evidence_ids": [
-        "G7b moves Core/Node 0.4.0->0.5.0, contract 2.2.0, schema enums + schema.test.mjs, governance test helpers (owner-decision-quote, mutation-assurance, debt-retirement-controls), docs/fraud-evidence, and currency docs with IMPLEMENT auth and compatibility-decision.json; G7b-cra moves REQUIRED_CONTRACT and CRA fixtures against the 2.2.0 base; G7c folds specs, normative pin (with rebound retired_debts), and R3-T038 pin"
+        "G7b moves Core/Node 0.4.0->0.5.0, contract 2.2.0, schema enums + schema.test.mjs, governance test helpers (owner-decision-quote:860, mutation-assurance, debt-retirement-controls), docs/fraud-evidence, and currency docs with IMPLEMENT auth and compatibility-decision.json; G7b-cra moves REQUIRED_CONTRACT, CRA fixtures, and owner-decision-quote:346,362 against the 2.2.0 base; G7c folds specs, normative pin (with rebound retired_debts), and R3-T038 pin"
       ]
     },
     "implementation-profile-2-1-0-scoped-and-2-2-0-grouping": {
