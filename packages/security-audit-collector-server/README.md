@@ -49,7 +49,10 @@ never echo payload fields, API keys, sender identities, or tenant identifiers:
 | Event identity conflict (same `event.id`, different content) | `409` | `{"error":{"code":"COLLECTOR_STORAGE_CONFLICT","category":"storage","path":"/event/id"}}` | `non_retryable` (`http_permanent`) |
 | Deduplication capacity (unreachable when storage is enabled) | `429` | `{"error":{"code":"COLLECTOR_DEDUPLICATION_CAPACITY","category":"deduplication","path":"/event/id"}}` | `retryable` (`http_retryable`) |
 | Storage write failed or indeterminate | `503` | `{"error":{"code":"COLLECTOR_STORAGE_WRITE_*","category":"storage","path":"/"}}` | `retryable` (`http_retryable`) |
-| Request or header read timeout (`COLLECTOR_REQUEST_TIMEOUT_MS`) | `408` | Empty body (`Connection: close`) | `retryable` (`http_retryable`) |
+| Request or header read timeout (`COLLECTOR_REQUEST_TIMEOUT_MS`) | `408` | Empty body (`Connection: close`, socket destroyed) | `retryable` (`http_retryable`) |
+| Request headers exceed Node's header size cap (`HPE_HEADER_OVERFLOW`) | `431` | Empty body (`Connection: close`, socket destroyed) | `non_retryable` (`http_permanent`) |
+| Malformed HTTP frame or missing/duplicate HTTP/1.1 `Host` header | `400` | Empty body (parse error) or `{"error":"bad_request"}` (`Host` check) | `non_retryable` (`http_permanent`) |
+| Unsupported `Expect` header (`checkExpectation`) | `417` | `{"error":"expectation_failed"}` | `non_retryable` (`http_permanent`) |
 | Unexpected server error | `500` | `{"error":"internal_error"}` | `retryable` (`http_retryable`) |
 
 ## Metrics and Request Logs
@@ -59,11 +62,14 @@ never echo payload fields, API keys, sender identities, or tenant identifiers:
   `bloodtrail_collector_persisted_total`, `bloodtrail_collector_deduplicated_total`, and one
   `bloodtrail_collector_rejected_*_total` counter per rejection reason). Zero labels are emitted, so no body content,
   API key, sender identity, or tenant can appear in metrics.
-- **Per-request JSON log lines:** each completed request emits one JSON line containing strictly three keys —
+- **Per-request JSON log lines:** every received request emits one JSON line containing strictly three keys —
   `{"outcome":"<code_or_outcome>","status":<http_status>,"latency_ms":<non_negative_integer>}\n` — drawn from a closed
   outcome vocabulary (`persisted`, `duplicate`, `COLLECTOR_*`, `healthz`, `metrics`, `not_found`, `method_not_allowed`,
-  `request_timeout`, `bad_request`, `internal_error`). No request body, payload field, API key, sender identity,
-  tenant, URL path, or error message is logged.
+  `request_timeout`, `header_fields_too_large`, `expectation_failed`, `bad_request`, `client_abort`, `internal_error`).
+  Requests whose client disconnects after the body was received still log their completed ingress outcome (such as
+  `persisted` `201`), while connections aborted by the client mid-headers or mid-body before any HTTP response is sent
+  log `{"outcome":"client_abort","status":499,"latency_ms":...}`. No request body, payload field, API key, sender
+  identity, tenant, URL path, or error message is logged.
 
 ## API Keys and Key Rotation
 

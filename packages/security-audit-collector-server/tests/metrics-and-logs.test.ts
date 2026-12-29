@@ -535,6 +535,75 @@ async function exerciseSecondarySentinelServers(capture: SentinelCapture): Promi
   }
 }
 
+interface HalfOpenClientResult {
+  readonly status: number;
+  readonly destroyClient: () => void;
+}
+
+function openHalfOpenStall(spec: RawSocketRequest): Promise<HalfOpenClientResult> {
+  return new Promise((resolveReply, rejectReply) => {
+    const socket = netConnect({ host: spec.address.host, port: spec.address.port, allowHalfOpen: true });
+    const chunks: Buffer[] = [];
+    let settled = false;
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      const match = /^HTTP\/1\.[01] (\d{3})\b/.exec(Buffer.concat(chunks).toString("utf8"));
+      resolveReply({
+        status: match ? Number(match[1]) : 0,
+        destroyClient: () => {
+          if (!socket.destroyed) socket.destroy();
+        },
+      });
+    };
+    const timer = setTimeout(() => {
+      socket.destroy();
+      if (!settled) {
+        settled = true;
+        rejectReply(new Error("server did not terminate half-open request within 1500ms"));
+      }
+    }, 1_500);
+    socket.once("connect", () => socket.write(spec.payload));
+    socket.on("data", (chunk: Buffer) => chunks.push(chunk));
+    socket.once("end", finish);
+    socket.once("close", finish);
+    socket.once("error", () => finish());
+  });
+}
+
+function createGatedStorage(): {
+  readonly port: StoragePort;
+  readonly putEntered: Promise<void>;
+  readonly releasePut: () => void;
+} {
+  let notifyPutEntered!: () => void;
+  const putEntered = new Promise<void>((resolveEntered) => {
+    notifyPutEntered = resolveEntered;
+  });
+  let releasePut!: () => void;
+  const putGate = new Promise<void>((resolveGate) => {
+    releasePut = resolveGate;
+  });
+  return {
+    putEntered,
+    releasePut,
+    port: {
+      async put() {
+        notifyPutEntered();
+        await putGate;
+        return { kind: "written" };
+      },
+      async get() {
+        return { kind: "absent" };
+      },
+      async deleteExpired() {
+        return { kind: "deleted", count: 0 };
+      },
+    },
+  };
+}
+
 describe("Metrics port and content-free request logs (task 3.4 / #982)", () => {
   test("M1 metrics port serves all 15 IngressMetrics counters in label-free Prometheus text format", async () => {
     const defaultLoaded = loadConfig(
@@ -802,6 +871,156 @@ describe("Metrics port and content-free request logs (task 3.4 / #982)", () => {
       assert.equal(parsePrometheusCounters({ text: await metricsRes.text() }).get("bloodtrail_collector_persisted_total"), 1);
       assert.equal(logCalls, 3);
       assert.equal(writeLineCalls, 3);
+    } finally {
+      await server.close();
+      storage.close();
+    }
+  });
+
+  test("M7 half-open stalled and malformed sockets are destroyed promptly so connections do not leak and close() resolves", async () => {
+    const lines: string[] = [];
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(loadValidConfig({ COLLECTOR_REQUEST_TIMEOUT_MS: "250" }), {
+      storage,
+      writeLogLine: (line) => lines.push(line),
+    });
+    const clients: HalfOpenClientResult[] = [];
+    try {
+      const stalledHeaders = "GET /v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\n";
+      const stalledBody = `POST /v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ApiKey ${SENTINEL_API_KEY}\r\nContent-Length: 500\r\n\r\n{`;
+      const batches: Array<Promise<HalfOpenClientResult>> = [];
+      for (let i = 0; i < 10; i += 1) {
+        batches.push(openHalfOpenStall({ address: server.address, payload: stalledHeaders }));
+        batches.push(openHalfOpenStall({ address: server.address, payload: stalledBody }));
+      }
+      batches.push(openHalfOpenStall({ address: server.metricsAddress, payload: "GET /metrics HTTP/1.1\r\nHost: 127.0.0.1\r\n" }));
+      batches.push(openHalfOpenStall({ address: server.metricsAddress, payload: "NOT-HTTP\r\n\r\n" }));
+
+      clients.push(...(await Promise.all(batches)));
+      assert.equal(clients.filter((item) => item.status === 408).length, 21);
+      assert.equal(clients.filter((item) => item.status === 400).length, 1);
+
+      // Clients deliberately keep their half-open write sides open here;
+      // server.close() only resolves if the server destroyed all 22 sockets.
+      const closeStarted = Date.now();
+      await Promise.race([
+        server.close(),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("server.close() hung on half-open clients")), 1_000)),
+      ]);
+      assert.ok(Date.now() - closeStarted < 1_000, "server.close() must resolve promptly while clients stay half-open");
+      assert.equal(parseValidatedLogLines(lines).length, 22);
+    } finally {
+      for (const client of clients) client.destroyClient();
+      await Promise.race([server.close(), new Promise<void>((r) => setTimeout(r, 200))]);
+      storage.close();
+    }
+  });
+
+  test("M8 disconnected-during-write requests, mid-body aborts, and missing-Host HTTP/1.1 requests each emit one log line", async () => {
+    const lines: string[] = [];
+    const gated = createGatedStorage();
+    const server = await startCollectorServer(loadValidConfig(), {
+      storage: gated.port,
+      writeLogLine: (line) => lines.push(line),
+    });
+    try {
+      const body = JSON.stringify(makeEvent({ eventId: "00000000-0000-4000-8000-000000000981" }));
+      const rawValid = [
+        "POST /v1/events HTTP/1.1",
+        `Host: ${server.address.host}:${server.address.port}`,
+        `Authorization: ApiKey ${SENTINEL_API_KEY}`,
+        "Content-Type: application/json",
+        `Content-Length: ${Buffer.byteLength(body)}`,
+        "",
+        body,
+      ].join("\r\n");
+      const dropSocket = netConnect({ host: server.address.host, port: server.address.port }, () => dropSocket.write(rawValid));
+      await gated.putEntered;
+      dropSocket.destroy();
+      await new Promise((resolveTick) => setTimeout(resolveTick, 25));
+      gated.releasePut();
+      await new Promise((resolveTick) => setTimeout(resolveTick, 25));
+      assert.equal(server.metrics().persisted, 1);
+
+      await new Promise<void>((resolveAbort) => {
+        const abortSocket = netConnect({ host: server.address.host, port: server.address.port }, () => {
+          abortSocket.write(
+            `POST /v1/events HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: ApiKey ${SENTINEL_API_KEY}\r\nContent-Length: 500\r\n\r\n{"partial":`,
+            () => {
+              abortSocket.destroy();
+              setTimeout(resolveAbort, 30);
+            },
+          );
+        });
+      });
+
+      assert.equal(await sendRawSocketRequest({ address: server.address, payload: "GET /healthz HTTP/1.1\r\n\r\n" }), 400);
+      assert.equal(await sendRawSocketRequest({ address: server.metricsAddress, payload: "GET /metrics HTTP/1.1\r\n\r\n" }), 400);
+      assert.equal(
+        await sendRawSocketRequest({ address: server.address, payload: "GET /healthz HTTP/1.1\r\nHost: a\r\nHost: b\r\n\r\n" }),
+        400,
+      );
+
+      const parsed = parseValidatedLogLines(lines);
+      assert.deepEqual(
+        parsed.map((entry) => [entry.outcome, entry.status]),
+        [
+          ["persisted", 201],
+          ["client_abort", 499],
+          ["bad_request", 400],
+          ["bad_request", 400],
+          ["bad_request", 400],
+        ],
+      );
+      assertNoSentinelsLeaked([["M8 JSON log lines", lines.join("")]]);
+    } finally {
+      gated.releasePut();
+      await server.close();
+    }
+  });
+
+  test("M9 malformed requests log real sub-second latency on fresh and reused sockets, and oversized headers return 431", async () => {
+    const lines: string[] = [];
+    const storage = new SqliteStorage({ location: ":memory:" });
+    const server = await startCollectorServer(loadValidConfig({ COLLECTOR_REQUEST_TIMEOUT_MS: "10000" }), {
+      storage,
+      writeLogLine: (line) => lines.push(line),
+    });
+    try {
+      assert.equal(await sendRawSocketRequest({ address: server.address, payload: "NOT-HTTP\r\n\r\n" }), 400);
+
+      await new Promise<void>((resolveReuse, rejectReuse) => {
+        const socket = netConnect({ host: server.address.host, port: server.address.port });
+        let stage: "healthz" | "malformed" = "healthz";
+        socket.once("error", rejectReuse);
+        socket.once("connect", () => {
+          socket.write("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: keep-alive\r\n\r\n");
+        });
+        socket.on("data", () => {
+          if (stage === "healthz") {
+            stage = "malformed";
+            setTimeout(() => socket.write("NOT-HTTP\r\n\r\n"), 350);
+          }
+        });
+        socket.once("close", () => resolveReuse());
+      });
+
+      const oversizedPayload = `GET /healthz HTTP/1.1\r\nHost: 127.0.0.1\r\nX-Big: ${"a".repeat(20_000)}\r\n\r\n`;
+      assert.equal(await sendRawSocketRequest({ address: server.address, payload: oversizedPayload }), 431);
+
+      const parsed = parseValidatedLogLines(lines);
+      assert.deepEqual(
+        parsed.map((entry) => [entry.outcome, entry.status]),
+        [
+          ["bad_request", 400],
+          ["healthz", 200],
+          ["bad_request", 400],
+          ["header_fields_too_large", 431],
+        ],
+      );
+      assert.ok(parsed[0]!.latency_ms < 500, `fresh malformed request logged inflated latency: ${parsed[0]!.latency_ms}ms`);
+      assert.ok(parsed[2]!.latency_ms < 150, `reused malformed request included idle gap: ${parsed[2]!.latency_ms}ms`);
+      assert.ok(parsed[3]!.latency_ms < 500, `oversized-header 431 logged inflated latency: ${parsed[3]!.latency_ms}ms`);
     } finally {
       await server.close();
       storage.close();

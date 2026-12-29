@@ -311,9 +311,20 @@ Metrics port and request logging, minor choices made under #982:
 - **Per-request JSON log line:** `formatRequestLogLine` and the optional `writeLogLine` dependency emit one LF-terminated
   JSON line per request with strictly three keys: `{"outcome":"<code_or_outcome>","status":<integer>,"latency_ms":<non_negative_integer>}\n`.
   `outcome` is checked against a closed set (`persisted`, `duplicate`, every `DIAGNOSTIC_CODES` value, `healthz`,
-  `metrics`, `not_found`, `method_not_allowed`, `request_timeout`, `bad_request`, `internal_error`; anything else maps
-  to `unknown`). Stalled-request timeouts (`408`) are logged via `server.on("clientError")` as `request_timeout`.
-  Throwing `log` or `writeLogLine` callbacks are caught so logging faults never disrupt request handling.
+  `metrics`, `not_found`, `method_not_allowed`, `request_timeout`, `header_fields_too_large`, `expectation_failed`,
+  `bad_request`, `client_abort`, `internal_error`; anything else maps to `unknown`). Both HTTP servers run with
+  `requireHostHeader: false` and validate single `Host` headers on HTTP/1.1+ inside the request handlers (`400`
+  `bad_request`) so missing- or duplicate-`Host` requests are always logged; `checkExpectation` (`417`
+  `expectation_failed`) and `upgrade`/`connect` (`405` `method_not_allowed`) are also handled and logged. In
+  `clientError`, timeouts (`ERR_HTTP_REQUEST_TIMEOUT` / `ERR_HTTP_HEADERS_TIMEOUT`) return `408` (`request_timeout`),
+  header overflows (`HPE_HEADER_OVERFLOW`) return `431` (`header_fields_too_large`), and other parse errors return
+  `400` (`bad_request`), each flushing its status line and destroying the socket (`socket.end(..., () => socket.destroy())`
+  with a 250 ms fallback timer) so half-open peers cannot hold stalled connections open. Per-socket state tracks
+  connection and active-request start timestamps so pre-request parse errors log actual elapsed milliseconds (and `0`
+  on reused keep-alive sockets rather than idle time or `requestTimeoutMs`). Requests whose client disconnects while
+  `ingress.submit()` is completing still emit their real outcome log line, and mid-header or mid-body client aborts
+  (`HPE_INVALID_EOF_STATE` or stream abort before any response) log `{"outcome":"client_abort","status":499,"latency_ms":...}`
+  once. Throwing `log` or `writeLogLine` callbacks are caught so logging faults never disrupt request handling.
 
 ### D11. The producer side composes the frozen delivery primitives
 

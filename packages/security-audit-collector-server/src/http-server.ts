@@ -62,11 +62,35 @@ interface HttpReply {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+interface SocketState {
+  readonly connectedAt: number;
+  activeStartedAt: number | undefined;
+  activeLogged: boolean;
+  requestsCompleted: number;
+  lastCompletedAt: number;
+}
+
 interface RequestContext {
   readonly req: IncomingMessage;
   readonly res: ServerResponse;
   readonly sink: RequestLogSink;
   readonly startedAt: number;
+  readonly socketState: SocketState;
+}
+
+interface ClientErrorReply {
+  readonly packet: string;
+  readonly outcome: string;
+  readonly status: number;
+  readonly isTimeout: boolean;
+}
+
+interface WritableDestroyableSocket {
+  readonly writable: boolean;
+  readonly writableEnded: boolean;
+  readonly destroyed: boolean;
+  end(chunk: string, callback?: () => void): void;
+  destroy(): void;
 }
 
 const EVENTS_PATH = "/v1/events";
@@ -75,6 +99,7 @@ const METRICS_PATH = "/metrics";
 const MIN_REQUEST_TIMEOUT_MS = 100;
 const MAX_REQUEST_TIMEOUT_MS = 60_000;
 const MAX_CONNECTION_CHECK_INTERVAL_MS = 1_000;
+const SOCKET_DESTROY_GRACE_MS = 250;
 const UTF8_ENCODER = new TextEncoder();
 
 const STATUS_BY_DIAGNOSTIC_CODE: Readonly<Record<string, number>> = Object.freeze({
@@ -184,22 +209,42 @@ function buildIngress(
 
 function buildServerOptions(config: CollectorServerConfig): ServerOptions {
   return {
+    requireHostHeader: false,
     requestTimeout: config.requestTimeoutMs,
     headersTimeout: config.requestTimeoutMs,
     connectionsCheckingInterval: Math.min(MAX_CONNECTION_CHECK_INTERVAL_MS, config.requestTimeoutMs),
   };
 }
 
-function extractCredentials(req: IncomingMessage): unknown {
+function countHeader(
+  rawHeaders: ReadonlyArray<string>,
+  targetLower: string,
+): { readonly count: number; readonly value: string | undefined } {
   let count = 0;
   let value: string | undefined;
-  for (let i = 0; i < req.rawHeaders.length; i += 2) {
-    const name = req.rawHeaders[i];
-    if (name !== undefined && name.toLowerCase() === "authorization") {
+  for (let i = 0; i < rawHeaders.length; i += 2) {
+    const name = rawHeaders[i];
+    if (name !== undefined && name.toLowerCase() === targetLower) {
       count += 1;
-      value = req.rawHeaders[i + 1];
+      value = rawHeaders[i + 1];
     }
   }
+  return { count, value };
+}
+
+function requiresHostHeader(req: IncomingMessage): boolean {
+  if (req.httpVersionMajor > 1) return true;
+  return req.httpVersionMajor === 1 && req.httpVersionMinor >= 1;
+}
+
+function hasValidHostHeader(req: IncomingMessage): boolean {
+  const { count } = countHeader(req.rawHeaders, "host");
+  if (requiresHostHeader(req)) return count === 1;
+  return count <= 1;
+}
+
+function extractCredentials(req: IncomingMessage): unknown {
+  const { count, value } = countHeader(req.rawHeaders, "authorization");
   if (count === 0) return undefined;
   if (count > 1) return { authorization: null };
   return { authorization: value };
@@ -211,6 +256,24 @@ function acknowledgmentReply(status: 200 | 201, outcome: "persisted" | "duplicat
     outcome,
     body: { acknowledgments: [{ event_id: eventId, outcome: "accepted" }] },
     closeConnection: false,
+  };
+}
+
+function badRequestReply(): HttpReply {
+  return {
+    status: 400,
+    outcome: "bad_request",
+    body: { error: "bad_request" },
+    closeConnection: true,
+  };
+}
+
+function expectationFailedReply(): HttpReply {
+  return {
+    status: 417,
+    outcome: "expectation_failed",
+    body: { error: "expectation_failed" },
+    closeConnection: true,
   };
 }
 
@@ -271,6 +334,7 @@ function healthzReply(method: string | undefined): HttpReply {
 }
 
 function routeRefusal(req: IncomingMessage): HttpReply | null {
+  if (!hasValidHostHeader(req)) return badRequestReply();
   if (req.url === HEALTHZ_PATH) return healthzReply(req.method);
   if (req.url !== EVENTS_PATH) {
     return {
@@ -293,6 +357,7 @@ function routeRefusal(req: IncomingMessage): HttpReply | null {
 }
 
 function metricsReply(req: IncomingMessage, ingress: CollectorIngress): HttpReply {
+  if (!hasValidHostHeader(req)) return badRequestReply();
   if (req.url !== METRICS_PATH) {
     return {
       status: 404,
@@ -342,104 +407,243 @@ function isClientAbort(req: IncomingMessage, error: unknown): boolean {
   return code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE";
 }
 
-function emitLog(ctx: RequestContext, reply: HttpReply): void {
+function getOrCreateSocketState(socket: object, socketStates: WeakMap<object, SocketState>): SocketState {
+  const existing = socketStates.get(socket);
+  if (existing !== undefined) return existing;
+  const now = Date.now();
+  const created: SocketState = {
+    connectedAt: now,
+    activeStartedAt: undefined,
+    activeLogged: false,
+    requestsCompleted: 0,
+    lastCompletedAt: now,
+  };
+  socketStates.set(socket, created);
+  return created;
+}
+
+function beginRequestContext(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sink: RequestLogSink,
+  socketStates: WeakMap<object, SocketState>,
+): RequestContext {
+  const startedAt = Date.now();
+  const socketState = getOrCreateSocketState(req.socket, socketStates);
+  socketState.activeStartedAt = startedAt;
+  socketState.activeLogged = false;
+  return { req, res, sink, startedAt, socketState };
+}
+
+function isResponseOpen(res: ServerResponse): boolean {
+  if (res.headersSent) return false;
+  return !res.destroyed;
+}
+
+function completeRequest(ctx: RequestContext, reply: HttpReply): void {
+  if (isResponseOpen(ctx.res)) {
+    writeReply(ctx.req, ctx.res, reply);
+  }
+  if (ctx.socketState.activeLogged) return;
+  const finishedAt = Date.now();
+  ctx.socketState.activeLogged = true;
+  ctx.socketState.activeStartedAt = undefined;
+  ctx.socketState.requestsCompleted += 1;
+  ctx.socketState.lastCompletedAt = finishedAt;
   emitRequestLog(ctx.sink, {
     outcome: reply.outcome,
     status: reply.status,
-    latencyMs: Math.max(0, Date.now() - ctx.startedAt),
+    latencyMs: Math.max(0, finishedAt - ctx.startedAt),
   });
 }
 
-function sendIfOpen(ctx: RequestContext, reply: HttpReply): void {
-  if (ctx.res.headersSent || ctx.res.destroyed) return;
-  writeReply(ctx.req, ctx.res, reply);
-  emitLog(ctx, reply);
+function completeClientAbort(ctx: RequestContext): void {
+  if (!ctx.res.destroyed) ctx.res.destroy();
+  if (ctx.socketState.activeLogged) return;
+  ctx.socketState.activeLogged = true;
+  ctx.socketState.activeStartedAt = undefined;
+  emitRequestLog(ctx.sink, {
+    outcome: "client_abort",
+    status: 499,
+    latencyMs: Math.max(0, Date.now() - ctx.startedAt),
+  });
 }
 
 function createRequestHandler(
   ingress: CollectorIngress,
   sink: RequestLogSink,
-  socketStartTimes: WeakMap<object, number>,
+  socketStates: WeakMap<object, SocketState>,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
-    const startedAt = Date.now();
-    socketStartTimes.set(req.socket, startedAt);
-    void handleRequest(ingress, { req, res, sink, startedAt });
+    void handleRequest(ingress, beginRequestContext(req, res, sink, socketStates));
   };
 }
 
 function createMetricsHandler(
   ingress: CollectorIngress,
   sink: RequestLogSink,
-  socketStartTimes: WeakMap<object, number>,
+  socketStates: WeakMap<object, SocketState>,
 ): (req: IncomingMessage, res: ServerResponse) => void {
   return (req, res) => {
-    const startedAt = Date.now();
-    socketStartTimes.set(req.socket, startedAt);
-    sendIfOpen({ req, res, sink, startedAt }, metricsReply(req, ingress));
+    completeRequest(beginRequestContext(req, res, sink, socketStates), metricsReply(req, ingress));
   };
 }
 
-function isTimeoutErrorCode(code: unknown): boolean {
-  return code === "ERR_HTTP_REQUEST_TIMEOUT" || code === "ERR_HTTP_HEADERS_TIMEOUT";
+function classifyClientError(code: unknown): ClientErrorReply {
+  if (code === "ERR_HTTP_REQUEST_TIMEOUT" || code === "ERR_HTTP_HEADERS_TIMEOUT") {
+    return {
+      packet: "HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n",
+      outcome: "request_timeout",
+      status: 408,
+      isTimeout: true,
+    };
+  }
+  if (code === "HPE_HEADER_OVERFLOW") {
+    return {
+      packet: "HTTP/1.1 431 Request Header Fields Too Large\r\nConnection: close\r\n\r\n",
+      outcome: "header_fields_too_large",
+      status: 431,
+      isTimeout: false,
+    };
+  }
+  return {
+    packet: "HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n",
+    outcome: "bad_request",
+    status: 400,
+    isTimeout: false,
+  };
 }
 
-function isWritableClientSocket(
-  code: unknown,
-  socket: { readonly writable: boolean; readonly writableEnded: boolean; readonly destroyed: boolean },
-): boolean {
-  if (code === "ECONNRESET") return false;
+function isWritableSocket(socket: WritableDestroyableSocket): boolean {
   if (!socket.writable) return false;
   if (socket.writableEnded) return false;
   return !socket.destroyed;
 }
 
-function clientErrorLatencyMs(
-  socket: object,
-  socketStartTimes: WeakMap<object, number>,
-  fallbackMs: number,
+function computeClientErrorLatencyMs(
+  state: SocketState,
+  isTimeout: boolean,
+  requestTimeoutMs: number,
 ): number {
-  const startedAt = socketStartTimes.get(socket);
-  return startedAt !== undefined ? Math.max(0, Date.now() - startedAt) : fallbackMs;
+  const now = Date.now();
+  if (state.activeStartedAt !== undefined) {
+    return Math.max(0, now - state.activeStartedAt);
+  }
+  if (state.requestsCompleted === 0) {
+    return Math.max(0, now - state.connectedAt);
+  }
+  if (isTimeout) {
+    return Math.min(Math.max(0, now - state.lastCompletedAt), requestTimeoutMs);
+  }
+  return 0;
 }
 
-function attachClientErrorHandler(
+function endAndDestroySocket(socket: WritableDestroyableSocket, packet: string): void {
+  const timer = setTimeout(() => {
+    if (!socket.destroyed) socket.destroy();
+  }, SOCKET_DESTROY_GRACE_MS);
+  timer.unref();
+  socket.end(packet, () => {
+    clearTimeout(timer);
+    if (!socket.destroyed) socket.destroy();
+  });
+}
+
+function isAbortedSocketErrorCode(code: unknown): boolean {
+  return code === "HPE_INVALID_EOF_STATE" || code === "ECONNRESET";
+}
+
+function shouldLogAbortedSocket(code: unknown, state: SocketState): boolean {
+  if (state.activeLogged) return false;
+  return code === "HPE_INVALID_EOF_STATE" || state.activeStartedAt !== undefined;
+}
+
+function handleAbortedClientSocket(
+  code: unknown,
+  socket: WritableDestroyableSocket,
+  state: SocketState,
+  sink: RequestLogSink,
+): boolean {
+  if (!isAbortedSocketErrorCode(code) && isWritableSocket(socket)) {
+    return false;
+  }
+  if (!socket.destroyed) socket.destroy();
+  if (shouldLogAbortedSocket(code, state)) {
+    const latencyMs = computeClientErrorLatencyMs(state, false, 0);
+    state.activeLogged = true;
+    state.activeStartedAt = undefined;
+    emitRequestLog(sink, { outcome: "client_abort", status: 499, latencyMs });
+  }
+  return true;
+}
+
+function rejectUpgradeOrConnect(
+  socket: WritableDestroyableSocket,
+  sink: RequestLogSink,
+  socketStates: WeakMap<object, SocketState>,
+): void {
+  const state = getOrCreateSocketState(socket, socketStates);
+  const latencyMs = state.activeStartedAt !== undefined ? Math.max(0, Date.now() - state.activeStartedAt) : 0;
+  state.activeLogged = true;
+  state.activeStartedAt = undefined;
+  if (isWritableSocket(socket)) {
+    endAndDestroySocket(socket, "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
+  } else if (!socket.destroyed) {
+    socket.destroy();
+  }
+  emitRequestLog(sink, { outcome: "method_not_allowed", status: 405, latencyMs });
+}
+
+function attachServerLifecycleHandlers(
   server: Server,
   sink: RequestLogSink,
-  socketStartTimes: WeakMap<object, number>,
+  socketStates: WeakMap<object, SocketState>,
   requestTimeoutMs: number,
 ): void {
+  server.on("connection", (socket) => {
+    getOrCreateSocketState(socket, socketStates);
+  });
+  server.on("checkExpectation", (req, res) => {
+    completeRequest(beginRequestContext(req, res, sink, socketStates), expectationFailedReply());
+  });
+  server.on("upgrade", (_req, socket) => {
+    rejectUpgradeOrConnect(socket, sink, socketStates);
+  });
+  server.on("connect", (_req, socket) => {
+    rejectUpgradeOrConnect(socket, sink, socketStates);
+  });
   server.on("clientError", (error, socket) => {
     const code = (error as { readonly code?: unknown }).code;
-    if (!isWritableClientSocket(code, socket)) return;
-    const latencyMs = clientErrorLatencyMs(socket, socketStartTimes, requestTimeoutMs);
-    if (isTimeoutErrorCode(code)) {
-      socket.end("HTTP/1.1 408 Request Timeout\r\nConnection: close\r\n\r\n");
-      emitRequestLog(sink, { outcome: "request_timeout", status: 408, latencyMs });
+    const state = getOrCreateSocketState(socket, socketStates);
+    if (handleAbortedClientSocket(code, socket, state, sink)) {
       return;
     }
-    socket.end("HTTP/1.1 400 Bad Request\r\nConnection: close\r\n\r\n");
-    emitRequestLog(sink, { outcome: "bad_request", status: 400, latencyMs });
+    const reply = classifyClientError(code);
+    const latencyMs = computeClientErrorLatencyMs(state, reply.isTimeout, requestTimeoutMs);
+    state.activeLogged = true;
+    state.activeStartedAt = undefined;
+    endAndDestroySocket(socket, reply.packet);
+    emitRequestLog(sink, { outcome: reply.outcome, status: reply.status, latencyMs });
   });
 }
 
 async function handleRequest(ingress: CollectorIngress, ctx: RequestContext): Promise<void> {
   const immediate = routeRefusal(ctx.req);
   if (immediate !== null) {
-    sendIfOpen(ctx, immediate);
+    completeRequest(ctx, immediate);
     return;
   }
   try {
     const credentials = extractCredentials(ctx.req);
     const body = ctx.req.iterator({ destroyOnReturn: false }) as AsyncIterable<Uint8Array>;
     const reply = mapIngressResult(await ingress.submit({ credentials, body }));
-    sendIfOpen(ctx, reply);
+    completeRequest(ctx, reply);
   } catch (error) {
     if (isClientAbort(ctx.req, error)) {
-      if (!ctx.res.destroyed) ctx.res.destroy();
+      completeClientAbort(ctx);
       return;
     }
-    sendIfOpen(ctx, internalErrorReply());
+    completeRequest(ctx, internalErrorReply());
   }
 }
 
@@ -513,11 +717,11 @@ export async function startCollectorServer(
   const ingress = buildIngress(config, dependencies);
   const options = buildServerOptions(config);
   const sink = buildLogSink(dependencies);
-  const socketStartTimes = new WeakMap<object, number>();
-  const ingressServer = createServer(options, createRequestHandler(ingress, sink, socketStartTimes));
-  const metricsServer = createServer(options, createMetricsHandler(ingress, sink, socketStartTimes));
-  attachClientErrorHandler(ingressServer, sink, socketStartTimes, config.requestTimeoutMs);
-  attachClientErrorHandler(metricsServer, sink, socketStartTimes, config.requestTimeoutMs);
+  const socketStates = new WeakMap<object, SocketState>();
+  const ingressServer = createServer(options, createRequestHandler(ingress, sink, socketStates));
+  const metricsServer = createServer(options, createMetricsHandler(ingress, sink, socketStates));
+  attachServerLifecycleHandlers(ingressServer, sink, socketStates, config.requestTimeoutMs);
+  attachServerLifecycleHandlers(metricsServer, sink, socketStates, config.requestTimeoutMs);
   const { address, metricsAddress } = await bindBothServers(ingressServer, metricsServer, config);
   let closed = false;
   return {

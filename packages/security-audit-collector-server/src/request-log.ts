@@ -32,7 +32,10 @@ const ALLOWED_LOG_OUTCOMES: ReadonlySet<string> = new Set([
   "not_found",
   "method_not_allowed",
   "request_timeout",
+  "header_fields_too_large",
+  "expectation_failed",
   "bad_request",
+  "client_abort",
   "internal_error",
   ...Object.values(DIAGNOSTIC_CODES),
 ]);
