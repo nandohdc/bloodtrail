@@ -62,12 +62,24 @@ interface HttpReply {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+interface GuardedSocket {
+  readonly writable: boolean;
+  readonly writableEnded: boolean;
+  readonly destroyed: boolean;
+  readonly bytesRead?: number;
+  on(event: "error", listener: () => void): unknown;
+  end(chunk: string, callback?: () => void): void;
+  destroy(): void;
+}
+
 interface SocketState {
   readonly connectedAt: number;
-  activeStartedAt: number | undefined;
-  activeLogged: boolean;
+  readonly openContexts: Set<RequestContext>;
   requestsCompleted: number;
   lastCompletedAt: number;
+  accountedBytesRead: number;
+  closingAfterReply: boolean;
+  preHeaderClosed: boolean;
 }
 
 interface RequestContext {
@@ -76,6 +88,7 @@ interface RequestContext {
   readonly sink: RequestLogSink;
   readonly startedAt: number;
   readonly socketState: SocketState;
+  logged: boolean;
 }
 
 interface ClientErrorReply {
@@ -85,12 +98,12 @@ interface ClientErrorReply {
   readonly isTimeout: boolean;
 }
 
-interface WritableDestroyableSocket {
-  readonly writable: boolean;
-  readonly writableEnded: boolean;
-  readonly destroyed: boolean;
-  end(chunk: string, callback?: () => void): void;
-  destroy(): void;
+interface ClientErrorHandlingContext {
+  readonly error: Error;
+  readonly socket: GuardedSocket;
+  readonly state: SocketState;
+  readonly sink: RequestLogSink;
+  readonly requestTimeoutMs: number;
 }
 
 const EVENTS_PATH = "/v1/events";
@@ -314,13 +327,20 @@ function mapIngressResult(result: IngressResult): HttpReply {
   };
 }
 
-function healthzReply(method: string | undefined): HttpReply {
-  if (method === "GET") {
+function hasDeclaredBodyHeader(req: IncomingMessage): boolean {
+  if (req.headers["transfer-encoding"] !== undefined) return true;
+  const rawLength = req.headers["content-length"];
+  if (rawLength === undefined) return false;
+  return rawLength.trim() !== "0";
+}
+
+function healthzReply(req: IncomingMessage): HttpReply {
+  if (req.method === "GET") {
     return {
       status: 200,
       outcome: "healthz",
       body: { status: "ok" },
-      closeConnection: false,
+      closeConnection: hasDeclaredBodyHeader(req),
       headers: { "cache-control": "no-store" },
     };
   }
@@ -335,7 +355,7 @@ function healthzReply(method: string | undefined): HttpReply {
 
 function routeRefusal(req: IncomingMessage): HttpReply | null {
   if (!hasValidHostHeader(req)) return badRequestReply();
-  if (req.url === HEALTHZ_PATH) return healthzReply(req.method);
+  if (req.url === HEALTHZ_PATH) return healthzReply(req);
   if (req.url !== EVENTS_PATH) {
     return {
       status: 404,
@@ -380,7 +400,7 @@ function metricsReply(req: IncomingMessage, ingress: CollectorIngress): HttpRepl
     outcome: "metrics",
     contentType: PROMETHEUS_CONTENT_TYPE,
     rawBody: formatPrometheusMetrics(ingress.metrics()),
-    closeConnection: false,
+    closeConnection: hasDeclaredBodyHeader(req),
     headers: { "cache-control": "no-store" },
   };
 }
@@ -407,16 +427,43 @@ function isClientAbort(req: IncomingMessage, error: unknown): boolean {
   return code === "ECONNRESET" || code === "ERR_STREAM_PREMATURE_CLOSE";
 }
 
-function getOrCreateSocketState(socket: object, socketStates: WeakMap<object, SocketState>): SocketState {
+function ignoreSocketError(): void {
+  // Absorbs late EPIPE / ECONNRESET after Node detaches its internal socket error listener.
+}
+
+function readSocketBytes(socket: GuardedSocket): number {
+  return typeof socket.bytesRead === "number" ? socket.bytesRead : 0;
+}
+
+function isWritableSocket(socket: GuardedSocket): boolean {
+  if (!socket.writable) return false;
+  if (socket.writableEnded) return false;
+  return !socket.destroyed;
+}
+
+function scheduleSocketDestroy(socket: GuardedSocket): void {
+  const timer = setTimeout(() => {
+    if (!socket.destroyed) socket.destroy();
+  }, SOCKET_DESTROY_GRACE_MS);
+  timer.unref();
+}
+
+function getOrCreateSocketState(
+  socket: GuardedSocket,
+  socketStates: WeakMap<object, SocketState>,
+): SocketState {
   const existing = socketStates.get(socket);
   if (existing !== undefined) return existing;
+  socket.on("error", ignoreSocketError);
   const now = Date.now();
   const created: SocketState = {
     connectedAt: now,
-    activeStartedAt: undefined,
-    activeLogged: false,
+    openContexts: new Set(),
     requestsCompleted: 0,
     lastCompletedAt: now,
+    accountedBytesRead: 0,
+    closingAfterReply: false,
+    preHeaderClosed: false,
   };
   socketStates.set(socket, created);
   return created;
@@ -428,11 +475,17 @@ function beginRequestContext(
   sink: RequestLogSink,
   socketStates: WeakMap<object, SocketState>,
 ): RequestContext {
-  const startedAt = Date.now();
   const socketState = getOrCreateSocketState(req.socket, socketStates);
-  socketState.activeStartedAt = startedAt;
-  socketState.activeLogged = false;
-  return { req, res, sink, startedAt, socketState };
+  const ctx: RequestContext = {
+    req,
+    res,
+    sink,
+    startedAt: Date.now(),
+    socketState,
+    logged: false,
+  };
+  socketState.openContexts.add(ctx);
+  return ctx;
 }
 
 function isResponseOpen(res: ServerResponse): boolean {
@@ -440,14 +493,29 @@ function isResponseOpen(res: ServerResponse): boolean {
   return !res.destroyed;
 }
 
-function completeRequest(ctx: RequestContext, reply: HttpReply): void {
-  if (isResponseOpen(ctx.res)) {
-    writeReply(ctx.req, ctx.res, reply);
+function canWriteResponse(req: IncomingMessage, res: ServerResponse): boolean {
+  if (!isResponseOpen(res)) return false;
+  return isWritableSocket(req.socket);
+}
+
+function deliverReplyIfOpen(ctx: RequestContext, reply: HttpReply): void {
+  if (reply.closeConnection) {
+    ctx.socketState.closingAfterReply = true;
   }
-  if (ctx.socketState.activeLogged) return;
+  if (!canWriteResponse(ctx.req, ctx.res)) return;
+  writeReply(ctx.req, ctx.res, reply);
+  if (reply.closeConnection) {
+    scheduleSocketDestroy(ctx.req.socket);
+  }
+}
+
+function completeRequest(ctx: RequestContext, reply: HttpReply): void {
+  ctx.socketState.openContexts.delete(ctx);
+  deliverReplyIfOpen(ctx, reply);
+  ctx.socketState.accountedBytesRead = readSocketBytes(ctx.req.socket);
+  if (ctx.logged) return;
   const finishedAt = Date.now();
-  ctx.socketState.activeLogged = true;
-  ctx.socketState.activeStartedAt = undefined;
+  ctx.logged = true;
   ctx.socketState.requestsCompleted += 1;
   ctx.socketState.lastCompletedAt = finishedAt;
   emitRequestLog(ctx.sink, {
@@ -458,10 +526,11 @@ function completeRequest(ctx: RequestContext, reply: HttpReply): void {
 }
 
 function completeClientAbort(ctx: RequestContext): void {
+  ctx.socketState.openContexts.delete(ctx);
+  ctx.socketState.accountedBytesRead = readSocketBytes(ctx.req.socket);
   if (!ctx.res.destroyed) ctx.res.destroy();
-  if (ctx.socketState.activeLogged) return;
-  ctx.socketState.activeLogged = true;
-  ctx.socketState.activeStartedAt = undefined;
+  if (ctx.logged) return;
+  ctx.logged = true;
   emitRequestLog(ctx.sink, {
     outcome: "client_abort",
     status: 499,
@@ -514,21 +583,12 @@ function classifyClientError(code: unknown): ClientErrorReply {
   };
 }
 
-function isWritableSocket(socket: WritableDestroyableSocket): boolean {
-  if (!socket.writable) return false;
-  if (socket.writableEnded) return false;
-  return !socket.destroyed;
-}
-
-function computeClientErrorLatencyMs(
+function computePreHeaderLatencyMs(
   state: SocketState,
   isTimeout: boolean,
   requestTimeoutMs: number,
 ): number {
   const now = Date.now();
-  if (state.activeStartedAt !== undefined) {
-    return Math.max(0, now - state.activeStartedAt);
-  }
   if (state.requestsCompleted === 0) {
     return Math.max(0, now - state.connectedAt);
   }
@@ -538,7 +598,7 @@ function computeClientErrorLatencyMs(
   return 0;
 }
 
-function endAndDestroySocket(socket: WritableDestroyableSocket, packet: string): void {
+function endAndDestroySocket(socket: GuardedSocket, packet: string): void {
   const timer = setTimeout(() => {
     if (!socket.destroyed) socket.destroy();
   }, SOCKET_DESTROY_GRACE_MS);
@@ -549,43 +609,101 @@ function endAndDestroySocket(socket: WritableDestroyableSocket, packet: string):
   });
 }
 
-function isAbortedSocketErrorCode(code: unknown): boolean {
-  return code === "HPE_INVALID_EOF_STATE" || code === "ECONNRESET";
+function abortSingleIncompleteRequest(ctx: RequestContext, error: Error): void {
+  if (ctx.req.complete) return;
+  if (ctx.req.destroyed) return;
+  ctx.req.destroy(error);
 }
 
-function shouldLogAbortedSocket(code: unknown, state: SocketState): boolean {
-  if (state.activeLogged) return false;
-  return code === "HPE_INVALID_EOF_STATE" || state.activeStartedAt !== undefined;
+function abortIncompleteOpenRequests(state: SocketState, error: Error): void {
+  for (const ctx of state.openContexts) {
+    abortSingleIncompleteRequest(ctx, error);
+  }
 }
 
-function handleAbortedClientSocket(
-  code: unknown,
-  socket: WritableDestroyableSocket,
-  state: SocketState,
-  sink: RequestLogSink,
-): boolean {
-  if (!isAbortedSocketErrorCode(code) && isWritableSocket(socket)) {
+function isUnloggedIncompleteContext(ctx: RequestContext): boolean {
+  if (ctx.logged) return false;
+  return !ctx.req.complete;
+}
+
+function findIncompleteContext(state: SocketState): RequestContext | undefined {
+  for (const ctx of state.openContexts) {
+    if (isUnloggedIncompleteContext(ctx)) return ctx;
+  }
+  return undefined;
+}
+
+function isAlreadyClosingSocket(state: SocketState): boolean {
+  return state.closingAfterReply || state.preHeaderClosed;
+}
+
+function isClientAbortSocketEvent(code: unknown, socket: GuardedSocket): boolean {
+  if (code === "HPE_INVALID_EOF_STATE" || code === "ECONNRESET") return true;
+  return !isWritableSocket(socket);
+}
+
+function shouldLogPreHeaderAbort(code: unknown, socket: GuardedSocket, state: SocketState): boolean {
+  if (state.openContexts.size > 0) return false;
+  if (code === "HPE_INVALID_EOF_STATE") return true;
+  return readSocketBytes(socket) > state.accountedBytesRead;
+}
+
+function handleAbortedClientSocket(event: ClientErrorHandlingContext, code: unknown): boolean {
+  if (!isClientAbortSocketEvent(code, event.socket)) {
     return false;
   }
-  if (!socket.destroyed) socket.destroy();
-  if (shouldLogAbortedSocket(code, state)) {
-    const latencyMs = computeClientErrorLatencyMs(state, false, 0);
-    state.activeLogged = true;
-    state.activeStartedAt = undefined;
-    emitRequestLog(sink, { outcome: "client_abort", status: 499, latencyMs });
+  const shouldLog = shouldLogPreHeaderAbort(code, event.socket, event.state);
+  event.state.accountedBytesRead = readSocketBytes(event.socket);
+  abortIncompleteOpenRequests(event.state, event.error);
+  if (!event.socket.destroyed) event.socket.destroy();
+  if (shouldLog) {
+    event.state.preHeaderClosed = true;
+    const latencyMs = computePreHeaderLatencyMs(event.state, false, 0);
+    emitRequestLog(event.sink, { outcome: "client_abort", status: 499, latencyMs });
   }
   return true;
 }
 
-function rejectUpgradeOrConnect(
-  socket: WritableDestroyableSocket,
+function resolveClientErrorLatency(
+  event: ClientErrorHandlingContext,
+  targetCtx: RequestContext | undefined,
+  isTimeout: boolean,
+): number {
+  if (targetCtx !== undefined) {
+    targetCtx.logged = true;
+    event.state.openContexts.delete(targetCtx);
+    return Math.max(0, Date.now() - targetCtx.startedAt);
+  }
+  return computePreHeaderLatencyMs(event.state, isTimeout, event.requestTimeoutMs);
+}
+
+function handleClientError(event: ClientErrorHandlingContext): void {
+  if (isAlreadyClosingSocket(event.state)) {
+    if (!event.socket.destroyed) event.socket.destroy();
+    return;
+  }
+  const code = (event.error as { readonly code?: unknown }).code;
+  if (handleAbortedClientSocket(event, code)) {
+    return;
+  }
+  const reply = classifyClientError(code);
+  const targetCtx = findIncompleteContext(event.state);
+  const latencyMs = resolveClientErrorLatency(event, targetCtx, reply.isTimeout);
+  event.state.preHeaderClosed = true;
+  event.state.accountedBytesRead = readSocketBytes(event.socket);
+  endAndDestroySocket(event.socket, reply.packet);
+  emitRequestLog(event.sink, { outcome: reply.outcome, status: reply.status, latencyMs });
+}
+
+function rejectConnect(
+  socket: GuardedSocket,
   sink: RequestLogSink,
   socketStates: WeakMap<object, SocketState>,
 ): void {
   const state = getOrCreateSocketState(socket, socketStates);
-  const latencyMs = state.activeStartedAt !== undefined ? Math.max(0, Date.now() - state.activeStartedAt) : 0;
-  state.activeLogged = true;
-  state.activeStartedAt = undefined;
+  const latencyMs = computePreHeaderLatencyMs(state, false, 0);
+  state.preHeaderClosed = true;
+  state.accountedBytesRead = readSocketBytes(socket);
   if (isWritableSocket(socket)) {
     endAndDestroySocket(socket, "HTTP/1.1 405 Method Not Allowed\r\nConnection: close\r\n\r\n");
   } else if (!socket.destroyed) {
@@ -606,24 +724,17 @@ function attachServerLifecycleHandlers(
   server.on("checkExpectation", (req, res) => {
     completeRequest(beginRequestContext(req, res, sink, socketStates), expectationFailedReply());
   });
-  server.on("upgrade", (_req, socket) => {
-    rejectUpgradeOrConnect(socket, sink, socketStates);
-  });
   server.on("connect", (_req, socket) => {
-    rejectUpgradeOrConnect(socket, sink, socketStates);
+    rejectConnect(socket, sink, socketStates);
   });
   server.on("clientError", (error, socket) => {
-    const code = (error as { readonly code?: unknown }).code;
-    const state = getOrCreateSocketState(socket, socketStates);
-    if (handleAbortedClientSocket(code, socket, state, sink)) {
-      return;
-    }
-    const reply = classifyClientError(code);
-    const latencyMs = computeClientErrorLatencyMs(state, reply.isTimeout, requestTimeoutMs);
-    state.activeLogged = true;
-    state.activeStartedAt = undefined;
-    endAndDestroySocket(socket, reply.packet);
-    emitRequestLog(sink, { outcome: reply.outcome, status: reply.status, latencyMs });
+    handleClientError({
+      error,
+      socket,
+      state: getOrCreateSocketState(socket, socketStates),
+      sink,
+      requestTimeoutMs,
+    });
   });
 }
 

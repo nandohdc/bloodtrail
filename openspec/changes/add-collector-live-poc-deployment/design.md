@@ -315,15 +315,20 @@ Metrics port and request logging, minor choices made under #982:
   `bad_request`, `client_abort`, `internal_error`; anything else maps to `unknown`). Both HTTP servers run with
   `requireHostHeader: false` and validate single `Host` headers on HTTP/1.1+ inside the request handlers (`400`
   `bad_request`) so missing- or duplicate-`Host` requests are always logged; `checkExpectation` (`417`
-  `expectation_failed`) and `upgrade`/`connect` (`405` `method_not_allowed`) are also handled and logged. In
-  `clientError`, timeouts (`ERR_HTTP_REQUEST_TIMEOUT` / `ERR_HTTP_HEADERS_TIMEOUT`) return `408` (`request_timeout`),
-  header overflows (`HPE_HEADER_OVERFLOW`) return `431` (`header_fields_too_large`), and other parse errors return
-  `400` (`bad_request`), each flushing its status line and destroying the socket (`socket.end(..., () => socket.destroy())`
-  with a 250 ms fallback timer) so half-open peers cannot hold stalled connections open. Per-socket state tracks
-  connection and active-request start timestamps so pre-request parse errors log actual elapsed milliseconds (and `0`
-  on reused keep-alive sockets rather than idle time or `requestTimeoutMs`). Requests whose client disconnects while
-  `ingress.submit()` is completing still emit their real outcome log line, and mid-header or mid-body client aborts
-  (`HPE_INVALID_EOF_STATE` or stream abort before any response) log `{"outcome":"client_abort","status":499,"latency_ms":...}`
+  `expectation_failed`) and `CONNECT` (`405` `method_not_allowed`, with a socket `'error'` listener attached on
+  connection so client resets cannot raise unhandled `'error'` events) are also handled and logged, while no `upgrade`
+  listener is registered so requests carrying `Upgrade` headers (such as `Upgrade: h2c`) execute through normal route
+  handling. In `clientError`, timeouts (`ERR_HTTP_REQUEST_TIMEOUT` / `ERR_HTTP_HEADERS_TIMEOUT`) return `408`
+  (`request_timeout`), header overflows (`HPE_HEADER_OVERFLOW`) return `431` (`header_fields_too_large`), and other
+  parse errors return `400` (`bad_request`), each flushing its status line and destroying the socket
+  (`socket.end(..., () => socket.destroy())` with a 250 ms fallback timer) so half-open peers cannot hold stalled
+  connections open. Routes answered without draining a declared request body (`GET /healthz`, `GET /metrics`, and
+  refusals) send `Connection: close` and schedule socket teardown so trailing unread body bytes cannot trigger a
+  second timeout log line. Each in-flight `RequestContext` owns its own start timestamp and `logged` flag (preserving
+  one log line per request across HTTP/1.1 pipelined requests), while per-socket state tracks connection timestamps
+  and accounted bytes read so pre-request parse errors log actual elapsed milliseconds (`0` on reused keep-alive
+  sockets), post-body client disconnects and TCP resets still log their completed ingress outcome, and mid-header or
+  mid-body client aborts on fresh or reused connections log `{"outcome":"client_abort","status":499,"latency_ms":...}`
   once. Throwing `log` or `writeLogLine` callbacks are caught so logging faults never disrupt request handling.
 
 ### D11. The producer side composes the frozen delivery primitives

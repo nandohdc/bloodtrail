@@ -52,6 +52,7 @@ never echo payload fields, API keys, sender identities, or tenant identifiers:
 | Request or header read timeout (`COLLECTOR_REQUEST_TIMEOUT_MS`) | `408` | Empty body (`Connection: close`, socket destroyed) | `retryable` (`http_retryable`) |
 | Request headers exceed Node's header size cap (`HPE_HEADER_OVERFLOW`) | `431` | Empty body (`Connection: close`, socket destroyed) | `non_retryable` (`http_permanent`) |
 | Malformed HTTP frame or missing/duplicate HTTP/1.1 `Host` header | `400` | Empty body (parse error) or `{"error":"bad_request"}` (`Host` check) | `non_retryable` (`http_permanent`) |
+| HTTP `CONNECT` tunnel request | `405` | Empty body (`Connection: close`, socket destroyed) | `non_retryable` (`http_permanent`) |
 | Unsupported `Expect` header (`checkExpectation`) | `417` | `{"error":"expectation_failed"}` | `non_retryable` (`http_permanent`) |
 | Unexpected server error | `500` | `{"error":"internal_error"}` | `retryable` (`http_retryable`) |
 
