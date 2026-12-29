@@ -263,7 +263,8 @@
   error protection, `499` mid-header and mid-body client aborts on fresh and reused sockets, missing/duplicate
   HTTP/1.1 `Host` headers, `408` timeouts, `431` header overflows, and `400` parse errors with prompt socket
   destruction) in `src/http-server.ts`, updated `README.md`, and recorded minor choices in `design.md` (D9, D13).
-  Real-socket tests `M1`–`M12` in `tests/metrics-and-logs.test.ts` (seam S3) prove all 15 `IngressMetrics` counters
+  Real-socket tests `M1`–`M6` in `tests/metrics-and-logs.test.ts` and `M7`–`M12` in `tests/request-log-lifecycle.test.ts`
+  (seam S3) prove all 15 `IngressMetrics` counters
   are served label-free on a separate port, `/metrics` is `404` on the ingress port, half-open stalled connections are
   destroyed promptly, `CONNECT` and `Upgrade` resets never crash the server, `Upgrade: h2c` requests succeed normally,
   pipelined requests and edge-case disconnects emit one JSON line per request with strictly `outcome`, `status`, and
