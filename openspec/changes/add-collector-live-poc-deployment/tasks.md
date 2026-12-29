@@ -254,6 +254,25 @@
 - [ ] 3.4 Add the metrics port and the per-request log line (D9). Verify with sentinel values in the body, key,
   sender and tenant that no sentinel appears in any log line or metric, and that the metrics port is not on the
   load-balanced `Service`.
+
+  P7 (#982) progress: added `src/prometheus-metrics.ts` (`formatPrometheusMetrics`, `PROMETHEUS_CONTENT_TYPE`),
+  `src/request-log.ts` (`formatRequestLogLine`, closed outcome vocabulary), `COLLECTOR_METRICS_HOST` /
+  `COLLECTOR_METRICS_PORT` configuration with distinct-port validation in `src/config.ts`, separate metrics HTTP
+  listener (`metricsAddress`, `GET /metrics` only) and per-request JSON line logging (`writeLogLine`, covering
+  pipelined requests, post-body disconnects and TCP resets, `Upgrade: h2c` requests, `CONNECT` refusals with socket
+  error protection, `499` mid-header and mid-body client aborts on fresh and reused sockets, missing/duplicate
+  HTTP/1.1 `Host` headers, `408` timeouts, `431` header overflows, and `400` parse errors with prompt socket
+  destruction) in `src/http-server.ts`, updated `README.md`, and recorded minor choices in `design.md` (D9, D13).
+  Real-socket tests `M1`–`M6` in `tests/metrics-and-logs.test.ts` and `M7`–`M12` in `tests/request-log-lifecycle.test.ts`
+  (seam S3) prove all 15 `IngressMetrics` counters
+  are served label-free on a separate port, `/metrics` is `404` on the ingress port, half-open stalled connections are
+  destroyed promptly, `CONNECT` and `Upgrade` resets never crash the server, `Upgrade: h2c` requests succeed normally,
+  pipelined requests and edge-case disconnects emit one JSON line per request with strictly `outcome`, `status`, and
+  accurate `latency_ms`, oversized headers return `431`, and no sentinel in the body, API key (or hash), sender,
+  tenant, owner names, URL path, or error message appears in any response, log line, or metric (12/12 fail against
+  merge base `2715f47612f7`, 12/12 pass on the P7 branch). The task box stays open until P8 (#983, task 4.2) creates
+  the Kustomize `Service` manifests and verifies in `test:manifests` that the metrics port is absent from the
+  load-balanced `Service` and exposed only on the cluster-internal metrics `Service`.
 - [x] 3.5 Write the server README: endpoints, statuses, key rotation, configuration, and the known limits (VACUUM
   residue, backups, traffic from the load balancer to the pod, backend-only senders). Verify that each documented configuration variable
   is one the server reads.

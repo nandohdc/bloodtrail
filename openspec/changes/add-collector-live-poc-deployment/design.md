@@ -295,6 +295,42 @@ HTTP ingress and configuration, minor choices made under #981:
 - **What these are not.** They are operational signals, not analytics or detection, which stay
   unauthorized.
 
+Metrics port and request logging, minor choices made under #982:
+- **Environment variables:** `COLLECTOR_METRICS_HOST` (default `"0.0.0.0"`, non-empty trimmed host string) and
+  `COLLECTOR_METRICS_PORT` (integer `0..65535`, default `9090`). When `COLLECTOR_PORT` is non-zero,
+  `COLLECTOR_METRICS_PORT` must differ from `COLLECTOR_PORT`; both `loadConfig` and `startCollectorServer` reject
+  identical non-zero ports before opening either socket, and a failure binding the metrics listener closes the
+  already-bound ingress listener before rejecting.
+- **Metrics endpoint and Prometheus text format:** the metrics listener serves only `GET /metrics` with
+  `Content-Type: text/plain; version=0.0.4; charset=utf-8` and `Cache-Control: no-store`. Non-`/metrics` paths return
+  `404` (`{"error":"not_found"}`) and non-`GET` methods on `/metrics` return `405` (`{"error":"method_not_allowed"}`,
+  `Allow: GET`), both with `Connection: close`. All 15 `IngressMetrics` counters are emitted 1:1 as label-free
+  `counter` series (`bloodtrail_collector_accepted_total`, `bloodtrail_collector_persisted_total`,
+  `bloodtrail_collector_deduplicated_total`, and one `bloodtrail_collector_rejected_*_total` counter per rejection
+  key) with `# HELP` and `# TYPE` lines. The ingress port returns `404` for `/metrics`.
+- **Per-request JSON log line:** `formatRequestLogLine` and the optional `writeLogLine` dependency emit one LF-terminated
+  JSON line per request with strictly three keys: `{"outcome":"<code_or_outcome>","status":<integer>,"latency_ms":<non_negative_integer>}\n`.
+  `outcome` is checked against a closed set (`persisted`, `duplicate`, every `DIAGNOSTIC_CODES` value, `healthz`,
+  `metrics`, `not_found`, `method_not_allowed`, `request_timeout`, `header_fields_too_large`, `expectation_failed`,
+  `bad_request`, `client_abort`, `internal_error`; anything else maps to `unknown`). Both HTTP servers run with
+  `requireHostHeader: false` and validate single `Host` headers on HTTP/1.1+ inside the request handlers (`400`
+  `bad_request`) so missing- or duplicate-`Host` requests are always logged; `checkExpectation` (`417`
+  `expectation_failed`) and `CONNECT` (`405` `method_not_allowed`, with a socket `'error'` listener attached on
+  connection so client resets cannot raise unhandled `'error'` events) are also handled and logged, while no `upgrade`
+  listener is registered so requests carrying `Upgrade` headers (such as `Upgrade: h2c`) execute through normal route
+  handling. In `clientError`, timeouts (`ERR_HTTP_REQUEST_TIMEOUT` / `ERR_HTTP_HEADERS_TIMEOUT`) return `408`
+  (`request_timeout`), header overflows (`HPE_HEADER_OVERFLOW`) return `431` (`header_fields_too_large`), and other
+  parse errors return `400` (`bad_request`), each flushing its status line and destroying the socket
+  (`socket.end(..., () => socket.destroy())` with a 250 ms fallback timer) so half-open peers cannot hold stalled
+  connections open. Routes answered without draining a declared request body (`GET /healthz`, `GET /metrics`, and
+  refusals) send `Connection: close` and schedule socket teardown so trailing unread body bytes cannot trigger a
+  second timeout log line. Each in-flight `RequestContext` owns its own start timestamp and `logged` flag (preserving
+  one log line per request across HTTP/1.1 pipelined requests), while per-socket state tracks connection timestamps
+  and accounted bytes read so pre-request parse errors log actual elapsed milliseconds (`0` on reused keep-alive
+  sockets), post-body client disconnects and TCP resets still log their completed ingress outcome, and mid-header or
+  mid-body client aborts on fresh or reused connections log `{"outcome":"client_abort","status":499,"latency_ms":...}`
+  once. Throwing `log` or `writeLogLine` callbacks are caught so logging faults never disrupt request handling.
+
 ### D11. The producer side composes the frozen delivery primitives
 
 - **Events.** The business application builds `authentication.succeeded`, `authentication.failed` and
@@ -409,8 +445,9 @@ pushed bytes are exactly the bytes the local PoC exercised.
 - **Two deep modules.**
   - `createPostgresStorage(config, { signer })` returns the storage port plus `close()`. The pool, IAM
     tokens, TLS and connection lifetime stay internal, and the signer is the only injected dependency.
-  - `startCollectorServer(config, { storage, log })` returns `{ address, close() }` (and `metrics()` exposing the
-    collector's read-only counters).
+  - `startCollectorServer(config, { storage, log, writeLogLine })` returns `{ address, metricsAddress, metrics(), close() }`
+    (`address` is the ingress listener, `metricsAddress` is the separate Prometheus metrics listener, and `metrics()`
+    exposes the collector's read-only counters).
   - A pure `loadConfig(env, files)` composes `loadDatabaseConfig(env)` (the database sub-loader added in #980), returns
     a closed result union, and never exits. `main.ts` (wired with the container entrypoint in slice 3 after task 3.4)
     is the only code that exits.
